@@ -1,8 +1,8 @@
 # M0 — roteiro de fechamento em bancada
 
-Data de preparação: 2026-10-18  
-Firmware de referência: `easyled-firmware/main` em `380d210`  
-Unidade M0: `hardware_id=142b2fdcfa5c`, porta local `COM6`
+Data de preparação: 2026-10-18; unidade substituída em 2026-10-31
+Firmware funcional de referência: `easyled-firmware/main` contém `380d210`
+Unidade M0 atual: `hardware_id=08d1f96b6bb0`, porta local `COM6`
 
 Este arquivo é o checklist operacional para fechar o M0 com uma unidade real.
 Ele não contém e nunca deve receber senhas, tokens, segredos ou certificados
@@ -10,7 +10,7 @@ privados. Marque um gate somente quando sua evidência estiver registrada.
 
 ```mermaid
 flowchart LR
-    G0["✅ G0<br/>Bancada identificada"] --> G1["⏳ G1<br/>Pacote do backend"]
+    G0["⚠️ G0<br/>Nova unidade identificada"] --> G1["⏳ G1<br/>Pacote do backend"]
     G1 --> G2["G2<br/>Perfil local"]
     G2 --> G3["G3<br/>Identidade na NVS"]
     G3 --> G4["G4<br/>Boot provisionado"]
@@ -24,7 +24,7 @@ flowchart LR
 
 | Gate | Estado | Responsável principal | Resultado exigido |
 |---|---|---|---|
-| G0 — bancada | ✅ concluído | Firmware/lab | Placa, porta e identidade física confirmadas |
+| G0 — bancada | ⚠️ parcial | Firmware/lab | Nova unidade identificada e salva; conexão dos pixels ainda pendente |
 | G1 — pacote do backend | ⏳ aguardando | Plataforma | Ambiente e identidade cadastrada, sem lacunas de TLS |
 | G2 — perfil local | ⬜ pendente | Firmware/lab | Build provisionado sem segredo no Git |
 | G3 — identidade NVS | ⬜ pendente | Firmware/lab | Segredo real persistido e recuperado após reboot |
@@ -34,21 +34,28 @@ flowchart LR
 | G7 — recuperação | ⬜ pendente | Conjunto | Reboot, duplicata e falha preservam o estado correto |
 | G8 — aceite | ⬜ pendente | Rodrigo | Pacote de evidências revisado e M0 declarado concluído |
 
-## G0 — bancada identificada ✅
+## G0 — nova unidade de bancada ⚠️
 
 - [x] Repositório correto: `easyled-firmware`.
-- [x] `main` e `origin/main`: `380d210`.
+- [x] `main` e `origin/main` alinhados; implementação funcional inclui `380d210`.
 - [x] Porta: `COM6`, CP210x operacional.
-- [x] Chip: ESP32-D0WD-V3, revisão 3.1.
-- [x] MAC eFuse: `14:2b:2f:dc:fa:5c`.
-- [x] `hardware_id`: `142b2fdcfa5c`.
-- [x] Saída ativa: GPIO16.
-- [x] 372 pixels GRB, canvas 31×12.
-- [x] Serpentina por colunas: coluna 0 sobe, coluna 1 desce.
-- [x] Origem: pixel 0 no canto inferior esquerdo; pixel 371 no canto superior direito.
-- [x] GPIO17 fisicamente desconectada e ausente do payload M0.
+- [x] Chip: ESP32-D0WDQ6-V3, revisão 3.1, flash de 4 MB.
+- [x] MAC eFuse confirmada três vezes e por CRC: `08:d1:f9:6b:6b:b0`.
+- [x] `hardware_id`: `08d1f96b6bb0`.
+- [x] Secure boot e flash encryption desativados; UART download habilitado.
+- [x] Backup integral anterior à primeira gravação preservado e verificado.
+- [x] Firmware encontrado: `esp32-arduino-lib-builder`, compilado em
+  2020-12-04, sem identidade EasyLED.
+- [ ] Conectar a saída de pixels usada no ensaio e registrar GPIO, quantidade,
+  ordem de cor e geometria. O gravador disponibiliza todas as GPIOs.
+- [ ] Confirmar se a matriz 31×12/372 GRB será reconectada a GPIO16 para o
+  ensaio visual final.
 - [x] Build do produto aprovado; validações: bootstrap 164, contrato 468,
   credenciais MQTT 298 e sessão MQTT 98, todas `ALL_PASS`.
+
+A unidade anterior `hardware_id=142b2fdcfa5c` foi retirada do M0 em
+2026-10-31 por dano físico. Seu backup permanece preservado separadamente e
+nenhuma identidade, segredo ou binding será reutilizado na unidade nova.
 
 ## G1 — pacote obrigatório do backend ⏳
 
@@ -96,7 +103,7 @@ liberação operacional: a plataforma documentará e ensaiará a exceção, e a
 execução real dependerá da autorização de Rodrigo e da confirmação do
 ambiente. Até essa liberação, não gravar o segredo operacional nem iniciar G2.
 
-- [ ] Confirmação de que `hardware_id=142b2fdcfa5c` foi cadastrado na linha de
+- [ ] Confirmação de que `hardware_id=08d1f96b6bb0` foi cadastrado na linha de
   fabricação/binding correto.
 - [ ] `device_id`, `hardware_binding_id` e `generation` definitivos para esta
   unidade.
@@ -121,20 +128,17 @@ ambiente. Até essa liberação, não gravar o segredo operacional nem iniciar G
 
 ### Mensagem curta para a equipe de backend
 
-> A resposta foi recebida, mas há uma divergência de ordem que impede o ensaio
-> literal. O firmware atual não possui cliente de claimability/claim nem do
-> endpoint `/https-credential`. Ele também exige `device_id`,
-> `hardware_binding_id` e `generation` antes de iniciar a rede e usa essa tupla
-> para validar a credencial MQTT. Confirmem, por favor: (1) o
-> `m0-provision-board` consegue cadastrar e deixar a unidade claimable sem a
-> placa online; (2) o proprietário consegue concluir o claim antes do primeiro
-> boot provisionado; (3) depois do claim vocês entregarão a tupla definitiva;
-> e (4) para este M0 o bearer HTTPS pode ser entregue por artefato protegido e
-> inserido no perfil local ignorado pelo Git. Se qualquer resposta for não,
-> precisamos pausar a bancada e implementar primeiro os fluxos de claim e
-> credencial HTTPS. Nenhum segredo deve ser enviado por chat. Continuamos
-> aguardando também a origem implantada, URI WSS, `trust_ref`, PEM e SHA-256,
-> além da confirmação operacional dos pipelines reais.
+> A unidade física do M0 mudou. A anterior `hardware_id=142b2fdcfa5c` foi
+> retirada por dano e a nova unidade é `hardware_id=08d1f96b6bb0`, ESP32
+> revisão 3.1 com flash de 4 MB. Não reutilizem cadastro, segredo, claim ou
+> binding da unidade anterior. Mantemos o procedimento assistido já aceito:
+> executem e ensaiem `m0-provision-board` para a nova identidade e, quando o
+> ambiente estiver operacionalmente liberado, entreguem por canal protegido o
+> pacote correspondente à nova unidade. Continuamos aguardando a tupla
+> `device_id`/`hardware_binding_id`/`generation`, origem implantada, URI WSS,
+> `trust_ref`, PEM e SHA-256, bearer HTTPS temporário do M0 e confirmação dos
+> pipelines reais. Nenhum segredo deve ser enviado por chat ou registrado no
+> repositório.
 
 ## G2 — montar o perfil provisionado local
 
@@ -159,13 +163,13 @@ as credenciais MQTT de laboratório.
 O `easyled` é uma partição NVS compartilhada. O gerador de identidade produz
 uma imagem completa dessa partição e só aceita uma partição totalmente vazia.
 
-1. [x] Fazer backup integral da flash e, separadamente, dos 128 KiB de
-   `easyled` em `0x190000`.
-2. [x] Guardar hashes SHA-256 dos backups sem publicar seu conteúdo.
-3. [x] Inspecionar o dump. Em 2026-10-18 ele continha exatamente 131072 bytes
-   `0xFF`, sem namespace ou valor gravado: a partição já está apagada.
-4. [x] Nenhum apagamento foi necessário. Se uma nova leitura mostrar dados
-   antes do provisionamento, parar e reavaliar; nunca usar `erase-flash`.
+1. [x] Fazer backup integral dos 4 MB da flash anterior à primeira gravação.
+2. [x] Guardar e reconferir o SHA-256 do backup sem publicar seu conteúdo.
+3. [x] Inspecionar o dump: a unidade traz uma tabela antiga com `app0` de 3 MB;
+   portanto, o futuro intervalo `easyled` em `0x190000` ainda contém bytes da
+   aplicação antiga e não pode ser tratado como NVS vazia.
+4. [ ] Na janela autorizada, gravar bootloader/tabela/app EasyLED e preparar
+   somente os 128 KiB de `easyled` em `0x190000`. Não usar `erase-flash`.
 5. [ ] Gerar a imagem com
    `tools/provision_bootstrap_identity.py`, usando entrada oculta ou variável
    temporária. Nunca passar o segredo na linha de comando.
@@ -181,10 +185,13 @@ Evidência local preservada fora do repositório:
 
 | Arquivo | SHA-256 |
 |---|---|
-| `flash-full-before.bin` | `4e3eada343ee19c14179c6663dfcca4ddf9311fa803d5b9a413aac415da3d2e4` |
-| `easyled-before.bin` | `b5a41c3758763bbec72769fab4a2533bf2db0b6312d93d25a695f9e4b9e02260` |
+| `flash-full-before.bin` | `f5594450ed04d4020e3f7a2edd603453c072243cffd7d54e798bf6d191d88147` |
+| `partition-table-before.bin` | `cae3add663467fc75d0457948ecc8496e4ec19745802f3d589f052617d281a89` |
+| `bootloader-before.bin` | `a03f141f4a2708053a951df6054ca29dbbc27b0117160915bea9574b9a02f883` |
+| `app0-before.bin` | `bfbd54281b7f6add07ce15aa4a106a27b90bc8ba95583a1b90271e1c4e5c1055` |
 
-Diretório local: `C:\Users\Familia\.codex\artifacts\easyled-m0-lab-20261018`.
+Diretório local:
+`C:\Users\Familia\.codex\artifacts\easyled-m0-lab-20261031-08d1f96b6bb0`.
 
 ## G4 — primeiro boot provisionado e bootstrap HTTPS
 
