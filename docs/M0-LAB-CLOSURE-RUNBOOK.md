@@ -10,7 +10,7 @@ privados. Marque um gate somente quando sua evidência estiver registrada.
 
 ```mermaid
 flowchart LR
-    G0["⚠️ G0<br/>Nova unidade identificada"] --> G1["⏳ G1<br/>Pacote do backend"]
+    G0["✅ G0<br/>Bancada validada"] --> G1["⏳ G1<br/>Pacote do backend"]
     G1 --> G2["G2<br/>Perfil local"]
     G2 --> G3["G3<br/>Identidade na NVS"]
     G3 --> G4["G4<br/>Boot provisionado"]
@@ -24,7 +24,7 @@ flowchart LR
 
 | Gate | Estado | Responsável principal | Resultado exigido |
 |---|---|---|---|
-| G0 — bancada | ⚠️ parcial | Firmware/lab | Nova unidade identificada e salva; conexão dos pixels ainda pendente |
+| G0 — bancada | ✅ concluído | Firmware/lab | Unidade, boot seguro e matriz GPIO16/372 GRB validados |
 | G1 — pacote do backend | ⏳ aguardando | Plataforma | Ambiente e identidade cadastrada, sem lacunas de TLS |
 | G2 — perfil local | ⬜ pendente | Firmware/lab | Build provisionado sem segredo no Git |
 | G3 — identidade NVS | ⬜ pendente | Firmware/lab | Segredo real persistido e recuperado após reboot |
@@ -34,7 +34,7 @@ flowchart LR
 | G7 — recuperação | ⬜ pendente | Conjunto | Reboot, duplicata e falha preservam o estado correto |
 | G8 — aceite | ⬜ pendente | Rodrigo | Pacote de evidências revisado e M0 declarado concluído |
 
-## G0 — nova unidade de bancada ⚠️
+## G0 — nova unidade de bancada ✅
 
 - [x] Repositório correto: `easyled-firmware`.
 - [x] `main` e `origin/main` alinhados; implementação funcional inclui `380d210`.
@@ -46,16 +46,35 @@ flowchart LR
 - [x] Backup integral anterior à primeira gravação preservado e verificado.
 - [x] Firmware encontrado: `esp32-arduino-lib-builder`, compilado em
   2020-12-04, sem identidade EasyLED.
-- [ ] Conectar a saída de pixels usada no ensaio e registrar GPIO, quantidade,
-  ordem de cor e geometria. O gravador disponibiliza todas as GPIOs.
-- [ ] Confirmar se a matriz 31×12/372 GRB será reconectada a GPIO16 para o
-  ensaio visual final.
+- [x] Saída física confirmada: GPIO16, 372 pixels GRB, matriz 31×12 em
+  serpentina por colunas; nenhuma outra GPIO de pixels conectada.
+- [x] Smoke visual isolado confirmou vermelho, verde, azul, uma coluna branca
+  varrendo fundo vermelho e o padrão azul/verde em todos os 372 pixels.
+- [x] Firmware de produto restaurado após o smoke; segundo boot confirmou
+  estado durável vazio, rede desabilitada e matriz apagada.
 - [x] Build do produto aprovado; validações: bootstrap 164, contrato 468,
   credenciais MQTT 298 e sessão MQTT 98, todas `ALL_PASS`.
 
 A unidade anterior `hardware_id=142b2fdcfa5c` foi retirada do M0 em
 2026-10-31 por dano físico. Seu backup permanece preservado separadamente e
 nenhuma identidade, segredo ou binding será reutilizado na unidade nova.
+
+### Evidência do smoke visual e da restauração
+
+O smoke foi compilado fora do repositório e gravado somente na aplicação em
+`0x10000`. A tabela de partições e as partições NVS não foram substituídas. A
+firmware de produto foi regravada no mesmo endereço imediatamente após a
+confirmação visual.
+
+| Evidência | SHA-256 |
+|---|---|
+| `easyled_matrix_smoke.bin` | `705b5784fc8eb48f80ed8de0875d3ea27061fa160fabf05ce09893b37d3d4fd2` |
+| `matrix-smoke-serial.txt` | `1442fd342d183e352bfcbe850ed8dc1882287200b59101e828e6559c46399dbf` |
+| `easyled_firmware.bin` restaurado | `82f54c7859969fb4abdd0348910ac8f42a3e859963966670d3b7e1135ece2434` |
+| `product-restored-serial.txt` | `1b1d8443425c63059c835c42c71847531b5d0ac99ca0f5ab883686a87dfb57a1` |
+
+Artefatos locais:
+`C:\Users\Familia\.codex\artifacts\easyled-matrix-smoke-20261031`.
 
 ## G1 — pacote obrigatório do backend ⏳
 
