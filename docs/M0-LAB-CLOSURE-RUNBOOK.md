@@ -25,7 +25,7 @@ flowchart LR
 | Gate | Estado | Responsável principal | Resultado exigido |
 |---|---|---|---|
 | G0 — bancada | ✅ concluído | Firmware/lab | Unidade, boot seguro e matriz GPIO16/372 GRB validados |
-| G1 — pacote do backend | ⏳ aguardando | Plataforma | Ambiente e identidade cadastrada, sem lacunas de TLS |
+| G1 — pacote do backend | ⏳ aguardando liberação | Plataforma | Confirmar cadastro/claim da unidade, TLS e fluxo operacional de comandos |
 | G2 — perfil local | ⬜ pendente | Firmware/lab | Build provisionado sem segredo no Git |
 | G3 — identidade NVS | ⬜ pendente | Firmware/lab | Segredo real persistido e recuperado após reboot |
 | G4 — bootstrap | ⬜ pendente | Conjunto | HTTPS 200, credencial MQTT durável, WSS conectado |
@@ -76,7 +76,22 @@ confirmação visual.
 Artefatos locais:
 `C:\Users\Familia\.codex\artifacts\easyled-matrix-smoke-20261031`.
 
+**Rechecagem em 2026-11-26.** A leitura da MAC na COM6 confirmou a unidade
+`08d1f96b6bb0`. A serial mostrou que o Tetris temporário ainda inicia na
+GPIO16. O binário EasyLED `68f3a9e` foi conferido pelo SHA-256 da tabela
+e está disponível para restauração.
+
 ## G1 — pacote obrigatório do backend ⏳
+
+**Status reportado pela equipe de plataforma em 2026-11-26.** A versão
+`b36c88ffad1f` está implantada e a API foi reportada saudável. O procedimento
+assistido passou em laboratório com a API real. Emissão de credenciais MQTT,
+backend MQTT e publicador continuam desativados, e as rotas públicas EasyLED
+estavam indisponíveis nas verificações. A preparação de rede/TLS segue em
+revisão. O cadastro da unidade `08d1f96b6bb0` ainda precisa ser conferido no
+banco. A equipe pode combinar o canal privado agora e entregará as credenciais
+depois de confirmar cadastro, claim, tupla ativa e ambiente operacional.
+A janela do primeiro `apply_config` segue pendente dessas confirmações.
 
 Não iniciar apagamento ou provisionamento da NVS até este pacote estar
 completo. A plataforma deve entregar por canal apropriado:
@@ -246,6 +261,29 @@ fallback silencioso.
 Usar um payload M0 específico da matriz física, com 372 pixels e ledmap por
 **colunas**. Os vetores P1 `bench-31x12-config-v1/v2` usam outra orientação e
 não devem ser enviados à matriz real como se descrevessem sua fiação.
+
+A [cena de referência da bancada](../validation/fixtures/m0-physical-matrix-31x12.json)
+usa apenas Solid (ID 0), slot 0, ordem GRB e brilho global 100/255. Com a
+origem do canvas no canto superior esquerdo, espera-se vermelho acima à
+esquerda, verde acima à direita, azul abaixo à esquerda e laranja abaixo à
+direita, com o restante apagado. Os índices físicos nesses cantos são
+respectivamente 11, 371, 0 e 360.
+
+O JSON de bancada tem 2578 bytes, sem newline final. SHA-256:
+`c20724464952fab3d52a197c82870685265dda07346dc6f779c5c1395225281f`.
+O UUID no arquivo é sintético. Para o ensaio integrado, autorar a mesma
+topologia e cena para o dispositivo real na plataforma, criar a versão de
+configuração e usar o checksum dos bytes canônicos produzidos pela API.
+
+Em 2026-11-26, a unidade `08d1f96b6bb0` rodou um app de bancada isolado
+que usou o verificador SHA-256 e o caminho real do produto de parse,
+montagem do ledmap, ativação no frame boundary e saída RMT na GPIO16.
+A serial registrou `M0_MATRIX_RENDER_GATE_OK` para os 2578 bytes acima.
+O ensaio não abriu rede nem gravou NVS. A inspeção visual dos quatro
+cantos e o ciclo de persistência e ACK com o backend continuam no G6.
+O Tetris anterior foi restaurado e seu boot confirmado. Os logs locais
+`matrix-boot.log` e `tetris-restore-boot.log` estão em
+`C:\Users\Familia\.codex\artifacts\easyled-m0-matrix-scene`.
 
 - [ ] Criar/persistir `apply_config` no backend.
 - [ ] Publicar automaticamente no tópico desta unidade, QoS 1 e sem retain.
