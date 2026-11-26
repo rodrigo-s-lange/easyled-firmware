@@ -76,10 +76,12 @@ confirmação visual.
 Artefatos locais:
 `C:\Users\Familia\.codex\artifacts\easyled-matrix-smoke-20261031`.
 
-**Rechecagem em 2026-11-26.** A leitura da MAC na COM6 confirmou a unidade
-`08d1f96b6bb0`. A serial mostrou que o Tetris temporário ainda inicia na
-GPIO16. O binário EasyLED `68f3a9e` foi conferido pelo SHA-256 da tabela
-e está disponível para restauração.
+**Estado da placa em 2026-11-26.** A leitura da MAC na COM6 confirmou a unidade
+`08d1f96b6bb0`. O firmware EasyLED `68f3a9e` está gravado na partição da
+aplicação. A serial confirmou inicialização da GPIO16, estado de pixels
+durável vazio e rede desabilitada na ausência de perfil local. O log
+`easyled-product-boot-20261126.log` está nos artefatos do ensaio G6 e tem
+o mesmo SHA-256 de `product-restored-serial.txt` na tabela acima.
 
 ## G1 — pacote obrigatório do backend ⏳
 
@@ -281,7 +283,7 @@ montagem do ledmap, ativação no frame boundary e saída RMT na GPIO16.
 A serial registrou `M0_MATRIX_RENDER_GATE_OK` para os 2578 bytes acima.
 O ensaio não abriu rede nem gravou NVS. A inspeção visual dos quatro
 cantos e o ciclo de persistência e ACK com o backend continuam no G6.
-O Tetris anterior foi restaurado e seu boot confirmado. Os logs locais
+O firmware EasyLED foi restaurado depois dos ensaios temporários. Os logs locais
 `matrix-boot.log` e `tetris-restore-boot.log` estão em
 `C:\Users\Familia\.codex\artifacts\easyled-m0-matrix-scene`.
 
