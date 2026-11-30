@@ -215,6 +215,15 @@ bool terminalApplied(const pixels_storage::NvsTerminalJournal &journal, const ch
            std::strstr(record.event_json, "\"event_type\":\"command_applied\"") != nullptr;
 }
 
+void logResources(const char *phase)
+{
+    ESP_LOGI(kTag, "resources phase=%s main_stack_free_min_bytes=%u heap_free=%u heap_min=%u heap_largest=%u",
+             phase, static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)),
+             static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
+             static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT)),
+             static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+}
+
 } // namespace
 
 extern "C" void app_main()
@@ -386,6 +395,7 @@ extern "C" void app_main()
     static pixels_control::HttpsPayloadSource https_source(http_client, https_config);
     const bool provisioned = https_state == HttpsProfileState::Complete;
     ESP_LOGI(kTag, "apply_config mode: %s", provisioned ? "provisioned (HTTPS)" : "laboratory (embedded)");
+    logResources("local_ready");
     static pixels_control::RoutedPayloadSource payload_source(
         provisioned ? &https_source : nullptr, embedded_source);
 
@@ -430,6 +440,9 @@ extern "C" void app_main()
     mqtt_coordinator_config.expected_device_id = config.device_id;
     mqtt_coordinator_config.expected_hardware_binding_id = config.hardware_binding_id;
     mqtt_coordinator_config.expected_generation = config.generation;
+    // Same edge as the broker: pin bootstrap to the identical CA rather than
+    // the generic IDF bundle, which is not guaranteed to include every root.
+    mqtt_coordinator_config.bootstrap_ca_pem = config.mqtt_trust_ca_pem;
     if (config.mqtt_bootstrap_timeout_ms != 0) {
         mqtt_coordinator_config.timeout_ms = config.mqtt_bootstrap_timeout_ms;
     }
@@ -451,6 +464,7 @@ extern "C" void app_main()
                            " (no fallback to laboratory MQTT credentials)", esp_err_to_name(mqtt_init));
             return;
         }
+        logResources("mqtt_store_ready");
         // Wi-Fi starts with no MQTT identity at all -- the credential is
         // selected later, once Wi-Fi and trusted time exist (Section 4).
         // Provisioned mode must never start `session` with config.network's
@@ -477,6 +491,7 @@ extern "C" void app_main()
     }
 
     bool sntp_started = false;
+    bool clock_logged = false;
     bool previously_ready = false;
     uint32_t state_revision = 0;
     uint32_t published_state_revision = 0;
@@ -513,6 +528,7 @@ extern "C" void app_main()
             // itself uses before ever starting MQTT (see its poll()).
             if (session.status().wifi_connected &&
                 std::time(nullptr) >= pixels_network::NetworkSession::kMinPlausibleUnixTime) {
+                if (!clock_logged) { logResources("trusted_time"); clock_logged = true; }
                 const bool was_ready = active_mqtt_controller->ready();
                 const esp_err_t controller_err = active_mqtt_controller->tick();
                 if (controller_err != ESP_OK) {
@@ -537,6 +553,7 @@ extern "C" void app_main()
         if (ready != previously_ready) {
             ESP_LOGI(kTag, "command subscription %s", ready ? "ready" : "offline");
             if (ready) {
+                logResources("mqtt_subscribed");
                 ++state_revision;
                 capability_due = true;
                 next_state_attempt_us = 0;

@@ -454,6 +454,13 @@ public:
         /// `expected_hardware_binding_id` below.
         const char *hardware_id = nullptr;
         const char *bootstrap_token = nullptr;
+        /// Null selects the ESP-IDF certificate bundle; set this to pin the
+        /// bootstrap HTTPS call to a known CA instead (the generic bundle is
+        /// not guaranteed to include every root in a given edge's chain --
+        /// see BootstrapRequest::ca_pem). Ordinarily the same PEM already
+        /// pinned for this device's own mqtt_trust_ref, since both the
+        /// bootstrap endpoint and the broker sit behind the same edge.
+        const char *bootstrap_ca_pem = nullptr;
         /// This device's own canonical UUID and current binding UUID, used
         /// only to validate the response's `device_id`/`hardware_binding_id`
         /// actually identify this device (see parseDeviceCredentialResponse()).
