@@ -26,6 +26,20 @@
 #include "freertos/task.h"
 #include "nvs_flash.h"
 
+// Build gate (Codex review, easyled-spi-dma-integration-review-20261203,
+// finding P1): without CONFIG_MBEDTLS_HAVE_TIME_DATE, mbedtls/x509_crt.c
+// never compares a certificate's valid_from/valid_to against the current
+// time at all -- an expired or not-yet-valid cert still passes TLS
+// verification, silently, regardless of this app's own SNTP bootstrap.
+// This app always compiles HTTPS/MQTT-over-TLS code (RoutedPayloadSource's
+// provisioned/laboratory split is a boot-time runtime decision, not a
+// compile-time one), so every build needs this on, not just the profiles
+// that happen to run provisioned at a given moment. Catches a silently
+// reintroduced omission here instead of in a shipped image.
+#if !defined(CONFIG_MBEDTLS_HAVE_TIME_DATE) || !CONFIG_MBEDTLS_HAVE_TIME_DATE
+#error "CONFIG_MBEDTLS_HAVE_TIME_DATE must be enabled (see sdkconfig.defaults) -- without it, TLS certificate expiry is never checked."
+#endif
+
 namespace {
 
 constexpr char kTag[] = "PIXELS_NET";
