@@ -1,0 +1,16 @@
+menu "EasyLED pixel transport"
+
+    config PIXELS_TRANSPORT_SPI_DMA
+        bool "Use SPI+DMA pixel transport instead of RMT"
+        default n
+        help
+            Selects pixels_control::SpiPixelRuntimeBackend (one SPI+DMA
+            output, esp_pixels::SpiDmaPixels) in place of the default
+            pixels_control::EspPixelRuntimeBackend (RMT, up to
+            pixels_payload::kMaxOutputs outputs). Set only for a board
+            profile whose real wiring is exactly one output -- the SPI
+            backend rejects a two-output rebuild request outright. Every
+            other profile should leave this at its default (n); RMT remains
+            the only transport those boards see built.
+
+endmenu

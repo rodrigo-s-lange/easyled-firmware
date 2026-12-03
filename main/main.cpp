@@ -10,6 +10,9 @@
 #include "esp_pixels_fx.hpp"
 #include "esp_pixels_composer.hpp"
 #include "esp_pixels_composer_adapter_esp_pixels.hpp"
+#if CONFIG_PIXELS_TRANSPORT_SPI_DMA
+#include "esp_pixels_composer_adapter_esp_pixels_spi_dma.hpp"
+#endif
 
 #include <cctype>
 #include <climits>
@@ -175,8 +178,8 @@ MqttProvisioningProfileState mqttProvisioningProfileState(const ApplicationConfi
     return complete ? MqttProvisioningProfileState::Complete : MqttProvisioningProfileState::Incomplete;
 }
 
-pixels_firmware::CapabilityManifest capabilityManifest(
-    const esp_pixels_composer_adapter_esp_pixels::EspPixelsSink &sink)
+template <typename Sink>
+pixels_firmware::CapabilityManifest capabilityManifest(const Sink &sink)
 {
     static constexpr uint8_t kEffectIds[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21};
     const auto transport = sink.capabilities();
@@ -229,8 +232,16 @@ void logResources(const char *phase)
 extern "C" void app_main()
 {
     static_assert(esp_pixels_composer_adapter_esp_pixels::EspPixelsSink::kMaxOutputs == 2);
+#if CONFIG_PIXELS_TRANSPORT_SPI_DMA
+    static_assert(esp_pixels_composer_adapter_esp_pixels_spi_dma::SpiDmaSink::kMaxOutputs == 1);
+#endif
     ESP_LOGI(kTag, "combined build Pixels=%s FX=%s Composer=%s",
              ESP_PIXELS_VERSION, ESP_PIXELS_FX_VERSION, ESP_PIXELS_COMPOSER_VERSION);
+#if CONFIG_PIXELS_TRANSPORT_SPI_DMA
+    ESP_LOGI(kTag, "pixel transport=SPI_DMA (CONFIG_PIXELS_TRANSPORT_SPI_DMA=y)");
+#else
+    ESP_LOGI(kTag, "pixel transport=RMT (CONFIG_PIXELS_TRANSPORT_SPI_DMA=n)");
+#endif
     if (esp_pixels_fx::describe(0) == nullptr) {
         ESP_LOGE(kTag, "effect catalog unavailable");
         return;
@@ -256,7 +267,12 @@ extern "C" void app_main()
         .outputs = board_outputs,
         .output_count = sizeof(board_outputs) / sizeof(board_outputs[0]),
     };
-    static pixels_control::EspPixelRuntimeBackend pixel_runtime;
+#if CONFIG_PIXELS_TRANSPORT_SPI_DMA
+    using ActivePixelRuntimeBackend = pixels_control::SpiPixelRuntimeBackend;
+#else
+    using ActivePixelRuntimeBackend = pixels_control::EspPixelRuntimeBackend;
+#endif
+    static ActivePixelRuntimeBackend pixel_runtime;
     static pixels_control::TransactionalPixelActivationTarget activation_target(
         pixel_runtime, board_profile);
     esp_err_t err = activation_target.beginSafeBlank();
