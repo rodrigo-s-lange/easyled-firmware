@@ -399,6 +399,16 @@ esp_err_t serializeState(const StateReport &state, char *output, size_t capacity
                                      state.last_applied_command_id) != nullptr
             : cJSON_AddNullToObject(root, "last_applied_command_id") != nullptr;
     }
+    cJSON *runtime = nullptr;
+    if (ok && state.runtime_json_fragment != nullptr) {
+        runtime = cJSON_Parse(state.runtime_json_fragment);
+        ok = runtime != nullptr;
+    }
+    if (ok && runtime != nullptr) {
+        cJSON_AddItemToObject(root, "runtime", runtime);
+        runtime = nullptr;
+    }
+    cJSON_Delete(runtime);
     if (!ok) {
         cJSON_Delete(root);
         return ESP_ERR_NO_MEM;
@@ -422,13 +432,20 @@ esp_err_t serializeCapabilityReport(const CapabilityReport &report, char *output
         caps.configured_output_count == 0 ||
         caps.configured_output_count > caps.max_output_slots || caps.configured_total_pixels == 0 ||
         caps.max_segments == 0 || caps.max_payload_bytes == 0 || caps.custom_param_slots > 3 ||
-        caps.effect_count == 0 || caps.effect_count > 32 || caps.effect_ids == nullptr) {
+        caps.effect_count == 0 || caps.effect_count > 32 || caps.effect_ids == nullptr ||
+        caps.runtime_control_version == 0 || caps.runtime_control_max_command_bytes == 0 ||
+        (caps.palette_count > 0 && caps.palette_ids == nullptr)) {
         return ESP_ERR_INVALID_ARG;
     }
     cJSON *root = cJSON_CreateObject();
     cJSON *manifest = cJSON_CreateObject();
     cJSON *effects = cJSON_CreateArray();
-    if (root == nullptr || manifest == nullptr || effects == nullptr) {
+    cJSON *runtime_control = cJSON_CreateObject();
+    cJSON *palettes = cJSON_CreateArray();
+    if (root == nullptr || manifest == nullptr || effects == nullptr || runtime_control == nullptr ||
+        palettes == nullptr) {
+        cJSON_Delete(palettes);
+        cJSON_Delete(runtime_control);
         cJSON_Delete(effects);
         cJSON_Delete(manifest);
         cJSON_Delete(root);
@@ -472,11 +489,38 @@ esp_err_t serializeCapabilityReport(const CapabilityReport &report, char *output
             cJSON_AddNumberToObject(manifest, "preset_cache_slots",
                                    caps.preset_cache_slots) != nullptr;
     }
+    // `capabilities.runtime_control`, per ADR-0010 v2 -- see
+    // CapabilityManifest's own field comments for why this is a nested
+    // object (not flat fields like the ones above) and why it is mandatory.
+    if (ok) {
+        ok = cJSON_AddNumberToObject(runtime_control, "version",
+                                     caps.runtime_control_version) != nullptr &&
+            cJSON_AddNumberToObject(runtime_control, "max_command_bytes",
+                                   caps.runtime_control_max_command_bytes) != nullptr;
+    }
+    if (ok) {
+        cJSON_AddItemToObject(manifest, "runtime_control", runtime_control);
+        runtime_control = nullptr;
+    }
+    // `capabilities.palette_ids` -- optional (see CapabilityManifest's own
+    // field comment); omitted entirely when this build declares none,
+    // rather than an empty array, so its presence alone signals support.
+    for (size_t i = 0; ok && i < caps.palette_count; ++i) {
+        cJSON *id = cJSON_CreateNumber(caps.palette_ids[i]);
+        if (id == nullptr) { ok = false; break; }
+        cJSON_AddItemToArray(palettes, id);
+    }
+    if (ok && caps.palette_count > 0) {
+        cJSON_AddItemToObject(manifest, "palette_ids", palettes);
+        palettes = nullptr;
+    }
     if (ok) {
         cJSON_AddItemToObject(root, "capabilities", manifest);
         manifest = nullptr;
         ok = cJSON_AddStringToObject(root, "reported_at", report.reported_at) != nullptr;
     }
+    cJSON_Delete(palettes);
+    cJSON_Delete(runtime_control);
     cJSON_Delete(effects);
     cJSON_Delete(manifest);
     if (!ok) {

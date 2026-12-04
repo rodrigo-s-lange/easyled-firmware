@@ -6,6 +6,7 @@
 #include "pixels_bootstrap_identity.hpp"
 #include "pixels_mqtt_credentials.hpp"
 #include "pixels_mqtt_session_adapter.hpp"
+#include "pixels_runtime_control.hpp"
 #include "esp_pixels.hpp"
 #include "esp_pixels_fx.hpp"
 #include "esp_pixels_composer.hpp"
@@ -179,6 +180,12 @@ pixels_firmware::CapabilityManifest capabilityManifest(
     const esp_pixels_composer_adapter_esp_pixels::EspPixelsSink &sink)
 {
     static constexpr uint8_t kEffectIds[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21};
+    // esp_pixels_fx's own stable catalog (docs/palettes.md): FX_PAL_RAINBOW
+    // (0) through FX_PAL_RETRO_C9 (9). Append-only, same convention as
+    // kEffectIds above -- kept as an explicit list rather than derived from
+    // builtinPaletteCount() so a future palette is declared only once this
+    // list is deliberately extended to match.
+    static constexpr uint8_t kPaletteIds[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
     const auto transport = sink.capabilities();
     uint32_t total_pixels = 0;
     for (uint8_t slot = 0; slot < sink.outputCount(); ++slot) {
@@ -205,6 +212,13 @@ pixels_firmware::CapabilityManifest capabilityManifest(
     manifest.supports_mirror = true;
     manifest.custom_param_slots = 3;
     manifest.preset_cache_slots = 100;
+    // ADR-0010 v2 (docs/adr/0010-operational-runtime-control.md): this build
+    // always runs the runtime_control-capable pixels_runtime::Executor, so
+    // this is unconditional, not feature-detected.
+    manifest.runtime_control_version = 2;
+    manifest.runtime_control_max_command_bytes = pixels_runtime::kMaxCommandBytes;
+    manifest.palette_ids = kPaletteIds;
+    manifest.palette_count = sizeof(kPaletteIds);
     return manifest;
 }
 
@@ -214,6 +228,30 @@ bool terminalApplied(const pixels_storage::NvsTerminalJournal &journal, const ch
     return journal.find(command_id, record) == ESP_OK &&
            std::strstr(record.event_json, "\"event_type\":\"command_applied\"") != nullptr;
 }
+
+// Adapts the existing, durable TransactionalPixelActivationTarget/
+// EspPixelRuntimeBackend pair to pixels_runtime::CompositorTarget's narrow
+// interface, so pixels_runtime::Executor applies a volatile `set_runtime`
+// patch through the SAME confirmed-adoption path apply_config/
+// activate_preset already use (pixels_control::PixelRuntimeBackend::apply())
+// -- never a second renderer, never pixels_storage::DurableStaging (a
+// set_runtime outcome is never persisted; see pixels_runtime_control.hpp's
+// own file comment).
+class RuntimeCompositorAdapter final : public pixels_runtime::CompositorTarget {
+public:
+    RuntimeCompositorAdapter(pixels_control::PixelRuntimeBackend &backend,
+                             const pixels_control::TransactionalPixelActivationTarget &target)
+        : backend_(backend), target_(target)
+    {
+    }
+
+    esp_err_t apply(const esp_pixels_composer::AtScene &scene) override { return backend_.apply(scene); }
+    const esp_pixels_composer::AtScene &baseline() const override { return target_.baseline(); }
+
+private:
+    pixels_control::PixelRuntimeBackend &backend_;
+    const pixels_control::TransactionalPixelActivationTarget &target_;
+};
 
 } // namespace
 
@@ -406,6 +444,27 @@ extern "C" void app_main()
     static pixels_executor::Executor executor(journal, staging, payload_source, event_sink,
                                                timestamp_source, active_probe, config.device_id);
 
+    // `set_runtime`, v2 (docs/adr/0010-operational-runtime-control.md,
+    // easyled-platform 20ec204): a separate, smaller executor -- never
+    // pixels_storage::DurableStaging, never persisted (ADR-0010 decision 3)
+    // -- sharing the SAME terminal journal/event sink/clock boundaries as
+    // the executor above, so command_id dedup stays global across every
+    // command type. Seeded once here from whatever durable scene staging.init()
+    // already restored (or the safe-blank topology if none existed);
+    // volatile overlay values reset to this baseline on every boot, matching
+    // ADR-0010 ("after a reboot the volatile runtime is lost: the device
+    // reports revision 0"). hardware_binding_id/boot_counter are this boot's
+    // own identity, fixed for the executor's lifetime -- every command's own
+    // matching fields are checked against them before any mutation (ADR-0010
+    // v2's binding/boot guard), closing the "revision 0 repeats across every
+    // reboot" race a revision-only check could not.
+    static pixels_runtime::RuntimeState runtime_state;
+    runtime_state.seed(activation_target.baseline());
+    static RuntimeCompositorAdapter runtime_compositor(pixel_runtime, activation_target);
+    static pixels_runtime::Executor runtime_executor(
+        journal, event_sink, timestamp_source, config.device_id, config.hardware_binding_id,
+        telemetry_state.bootCounter(), runtime_state, runtime_compositor);
+
     // #47-B MQTT credential lifecycle (docs/MQTT-CREDENTIAL-LIFECYCLE-47B.md,
     // docs/MQTT-SESSION-INTEGRATION-TASK.md): the store/coordinator are
     // always constructed so the durable layer is exercised against the real
@@ -550,16 +609,35 @@ extern "C" void app_main()
                 message.data, message.size, command_id) == ESP_OK;
             const bool duplicate = identified &&
                 journal.find(command_id, existing_terminal) == ESP_OK;
-            const esp_err_t executed = executor.execute(message.data, message.size);
+            // `set_runtime` routes to its own executor (never
+            // pixels_storage::DurableStaging, never telemetry_state's
+            // durable last-applied bookkeeping below -- that stays
+            // apply_config/activate_preset-only, see the construction
+            // comment above). Dedup (the duplicate/journal.find() above)
+            // already happened against the SAME shared journal either way.
+            const bool set_runtime_command =
+                pixels_runtime::isSetRuntimeCommand(message.data, message.size);
+            const uint32_t runtime_revision_before = runtime_state.revision();
+            const esp_err_t executed = set_runtime_command
+                ? runtime_executor.execute(message.data, message.size)
+                : executor.execute(message.data, message.size);
             if (identified) {
                 ESP_LOGI(kTag, "command %s terminal handling: %s", command_id,
                          esp_err_to_name(executed));
-                if (!duplicate && terminalApplied(journal, command_id, existing_terminal)) {
+                if (!set_runtime_command && !duplicate &&
+                    terminalApplied(journal, command_id, existing_terminal)) {
                     const esp_err_t noted = telemetry_state.noteApplied(command_id);
                     if (noted != ESP_OK) {
                         ESP_LOGE(kTag, "last-applied state persistence failed: %s",
                                  esp_err_to_name(noted));
                     }
+                    ++state_revision;
+                    next_state_attempt_us = 0;
+                } else if (set_runtime_command && runtime_state.revision() != runtime_revision_before) {
+                    // Promotes to the next `state` publish below (never
+                    // durably staged -- ADR-0010 decision 3 -- just the same
+                    // "something changed, republish" trigger apply_config/
+                    // activate_preset already use above).
                     ++state_revision;
                     next_state_attempt_us = 0;
                 }
@@ -621,6 +699,20 @@ extern "C" void app_main()
                         report.active_preset_id = active.preset_id;
                     } else if (active.active) {
                         report.mode = pixels_firmware::DeviceMode::ConfigActive;
+                    }
+                    // ADR-0010 v2: the complete, effective `runtime` object
+                    // -- never derived from desired/ACK values, always the
+                    // volatile RuntimeState's own current content.
+                    char runtime_fragment[384]{};
+                    size_t runtime_fragment_size = 0;
+                    const esp_err_t runtime_fragment_err = pixels_runtime::serializeRuntimeObject(
+                        runtime_state, runtime_fragment, sizeof(runtime_fragment),
+                        runtime_fragment_size);
+                    if (runtime_fragment_err == ESP_OK) {
+                        report.runtime_json_fragment = runtime_fragment;
+                    } else {
+                        ESP_LOGW(kTag, "runtime state fragment skipped: %s",
+                                esp_err_to_name(runtime_fragment_err));
                     }
                     int msg_id = -1;
                     err = telemetry_sink.publishState(report, msg_id);

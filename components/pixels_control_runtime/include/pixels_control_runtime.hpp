@@ -389,6 +389,13 @@ public:
     /// @return ESP_OK only after physical outputs are confirmed black.
     esp_err_t clearAtFrameBoundary() override;
 
+    /// Returns the last durably-confirmed scene (topology, geometry,
+    /// identity) -- the baseline a volatile overlay (e.g.
+    /// pixels_runtime::RuntimeState) materializes on top of without ever
+    /// persisting its own changes. Read-only; never mutated by this accessor.
+    /// @return The current active_scene_, by const reference.
+    const esp_pixels_composer::AtScene &baseline() const { return active_scene_; }
+
 private:
     bool validProfile() const;
     esp_err_t resolveOutputs(const pixels_payload::Candidate &candidate,
