@@ -10,6 +10,7 @@
 #include "pixels_durable_storage.hpp"
 #include "pixels_payload_adapter.hpp"
 #include "esp_pixels.hpp"
+#include "esp_pixels_composer.hpp"
 #include "esp_pixels_composer_adapter_esp_pixels.hpp"
 #if CONFIG_PIXELS_TRANSPORT_SPI_DMA
 #include "esp_pixels_composer_adapter_esp_pixels_spi_dma.hpp"
@@ -17,6 +18,23 @@
 #endif
 
 namespace pixels_control {
+
+// Mirrors pixels_runtime_control.hpp's own kSegmentJsonWorstCaseBytes/
+// kRuntimeObjectWorstCaseBytes accounting (duplicated rather than
+// REQUIRES'd, so this MQTT-transport component stays independent of the
+// set_runtime business-logic component -- same no-circular-dependency
+// convention as StateReport::runtime_json_fragment's opaque pointer). A
+// StateReport embedding a full-size runtime object (ADR-0010 v2) can
+// exceed pixels_firmware::kMaxCapabilityBytes once more than ~4 segments
+// are configured; size the shared telemetry buffer for whichever of the
+// two report kinds is actually larger.
+constexpr size_t kRuntimeObjectWorstCaseBytesMirror = 64 + esp_pixels_composer::MAX_SEGMENTS * 160;
+constexpr size_t kStateWithRuntimeWorstCaseBytes =
+    pixels_firmware::kMaxStateBytes + kRuntimeObjectWorstCaseBytesMirror;
+constexpr size_t kTelemetryBufferBytes =
+    pixels_firmware::kMaxCapabilityBytes > kStateWithRuntimeWorstCaseBytes
+        ? pixels_firmware::kMaxCapabilityBytes
+        : kStateWithRuntimeWorstCaseBytes;
 
 /// One immutable resource available to EmbeddedPayloadSource.
 struct EmbeddedResource {
@@ -217,6 +235,17 @@ private:
 
 /// Publishes compact retained state and non-retained capability reports over
 /// the application-owned MQTT session. Single control-task use only.
+///
+/// `BufferBytes` sizes the one shared scratch buffer both publish methods
+/// serialize into -- a compile-time choice (not a constructor parameter) so
+/// each consumer pays only for what it actually needs: a build that never
+/// offers `set_runtime` keeps the historical `kMaxCapabilityBytes` default,
+/// while this slice's own main.cpp opts into `kTelemetryBufferBytes` to fit
+/// a StateReport with a full-size embedded runtime object (ADR-0010 v2).
+/// Forcing every consumer onto the larger size unconditionally once
+/// overflowed a DRAM-tight QEMU validation target that never embeds a
+/// runtime fragment at all -- see this file's own review history.
+template <size_t BufferBytes = pixels_firmware::kMaxCapabilityBytes>
 class MqttTelemetrySink final {
 public:
     /// Binds the exact state and event topics; both strings must outlive this object.
@@ -224,7 +253,10 @@ public:
     /// @param state_topic Exact retained state topic without wildcards.
     /// @param event_topic Exact event topic used by capability_reported.
     MqttTelemetrySink(pixels_network::NetworkSession &session, const char *state_topic,
-                      const char *event_topic);
+                      const char *event_topic)
+        : session_(session), state_topic_(state_topic), event_topic_(event_topic)
+    {
+    }
 
     /// Serializes and enqueues retained current state at QoS1. Enqueue
     /// success (ESP_OK) is not delivery proof -- poll
@@ -233,20 +265,37 @@ public:
     /// @param state Current device truth.
     /// @param msg_id Receives the enqueued message ID on ESP_OK only, -1 otherwise.
     /// @return ESP_OK, a serialization error, or ESP_FAIL when MQTT rejects it.
-    esp_err_t publishState(const pixels_firmware::StateReport &state, int &msg_id);
+    esp_err_t publishState(const pixels_firmware::StateReport &state, int &msg_id)
+    {
+        msg_id = -1;
+        size_t size = 0;
+        const esp_err_t err = pixels_firmware::serializeState(state, buffer_, sizeof(buffer_), size);
+        if (err != ESP_OK) { return err; }
+        msg_id = session_.publish(state_topic_, buffer_, size, true);
+        return msg_id >= 0 ? ESP_OK : ESP_FAIL;
+    }
 
     /// Serializes and enqueues a non-retained capability_reported event at
     /// QoS1. Same PUBACK caveat as publishState().
     /// @param report Current capability measurement.
     /// @param msg_id Receives the enqueued message ID on ESP_OK only, -1 otherwise.
     /// @return ESP_OK, a serialization error, or ESP_FAIL when MQTT rejects it.
-    esp_err_t publishCapability(const pixels_firmware::CapabilityReport &report, int &msg_id);
+    esp_err_t publishCapability(const pixels_firmware::CapabilityReport &report, int &msg_id)
+    {
+        msg_id = -1;
+        size_t size = 0;
+        const esp_err_t err =
+            pixels_firmware::serializeCapabilityReport(report, buffer_, sizeof(buffer_), size);
+        if (err != ESP_OK) { return err; }
+        msg_id = session_.publish(event_topic_, buffer_, size, false);
+        return msg_id >= 0 ? ESP_OK : ESP_FAIL;
+    }
 
 private:
     pixels_network::NetworkSession &session_;
     const char *state_topic_ = nullptr;
     const char *event_topic_ = nullptr;
-    char buffer_[pixels_firmware::kMaxCapabilityBytes]{};
+    char buffer_[BufferBytes]{};
 };
 
 /// Supplies UTC wall-clock timestamps after network session time bootstrap.
@@ -437,6 +486,13 @@ public:
     /// Restores the board profile's safe black topology.
     /// @return ESP_OK only after physical outputs are confirmed black.
     esp_err_t clearAtFrameBoundary() override;
+
+    /// Returns the last durably-confirmed scene (topology, geometry,
+    /// identity) -- the baseline a volatile overlay (e.g.
+    /// pixels_runtime::RuntimeState) materializes on top of without ever
+    /// persisting its own changes. Read-only; never mutated by this accessor.
+    /// @return The current active_scene_, by const reference.
+    const esp_pixels_composer::AtScene &baseline() const { return active_scene_; }
 
 private:
     bool validProfile() const;
