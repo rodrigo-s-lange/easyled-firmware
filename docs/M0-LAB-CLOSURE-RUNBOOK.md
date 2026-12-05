@@ -1,8 +1,15 @@
 # M0 — roteiro de fechamento em bancada
 
 Data de preparação: 2026-10-18; unidade substituída em 2026-10-31
-Firmware funcional de referência: `easyled-firmware/main` contém `380d210`
+Referência histórica inicial: `easyled-firmware/main` contém `380d210`
 Unidade M0 atual: `hardware_id=08d1f96b6bb0`, porta local `COM6`
+
+**Atualização de coordenação vigente: 05/12/2026.** Última imagem física
+registrada: `0.1.0-m0.7ada4de.1203.spidma2`, SPI/DMA, configuração 10/Plasma.
+RTC1 está integrada em código na PR #11, mas ainda não está na placa.
+Ver a seção [RTC1 e estado preservado](#rtc1-e-estado-preservado--05122026)
+e o [parecer versionado](RUNTIME-CONTROL-REVIEW-20261205.md). Registros
+anteriores mantêm sua data e não equivalem a novas operações físicas.
 
 Este arquivo é o checklist operacional para fechar o M0 com uma unidade real.
 Ele não contém e nunca deve receber senhas, tokens, segredos ou certificados
@@ -10,12 +17,12 @@ privados. Marque um gate somente quando sua evidência estiver registrada.
 
 ```mermaid
 flowchart LR
-    G0["✅ G0<br/>Bancada validada"] --> G1["⏳ G1<br/>Pacote do backend"]
-    G1 --> G2["G2<br/>Perfil local"]
-    G2 --> G3["G3<br/>Identidade na NVS"]
+    G0["✅ G0<br/>Bancada validada"] --> G1["✅ G1<br/>Pacote utilizado no boot"]
+    G1 --> G2["✅ G2<br/>Perfil operacional utilizado"]
+    G2 --> G3["✅ G3<br/>Identidade provisionada"]
     G3 --> G4["✅ G4<br/>Boot provisionado"]
     G4 --> G5["✅ G5<br/>MQTT + telemetria"]
-    G5 --> G6["G6<br/>Comando real"]
+    G5 --> G6["✅ G6<br/>Config 10 / Plasma"]
     G6 --> G7["G7<br/>Falhas e reboot"]
     G7 --> G8["G8<br/>M0 encerrado"]
 ```
@@ -25,18 +32,18 @@ flowchart LR
 | Gate | Estado | Responsável principal | Resultado exigido |
 |---|---|---|---|
 | G0 — bancada | ✅ concluído | Firmware/lab | Unidade, boot seguro e matriz GPIO16/372 GRB validados |
-| G1 — pacote do backend | ⏳ tupla/segredos existentes confirmados; liberação da janela pendente | Plataforma | Entrega privada e flags/ingestão prontas, publicador OFF, nenhum comando pendente |
-| G2 — perfil local | ⏳ build sintético completo aprovado; operacional depende de Wi-Fi/entrega privada | Firmware/lab | Build operacional privado com versão/hash e datas TLS conferidos |
-| G3 — identidade NVS | ⏳ transição preparada, nenhuma execução física | Firmware/lab | Backup novo, autorização específica, dump real elegível e readback antes de boot |
+| G1 — pacote do backend | ✅ pacote utilizado no primeiro boot de 30/11; conferir ambiente antes de nova janela | Plataforma | Entrega privada e flags/ingestão prontas; estado do ambiente exige evidência própria |
+| G2 — perfil local | ✅ operacional utilizado nos boots registrados, incluindo spidma2; RTC1 físico ainda pendente | Firmware/lab | Build operacional privado com versão/hash e datas TLS conferidos |
+| G3 — identidade NVS | ✅ provisionada e reutilizada nos boots registrados | Firmware/lab | Backup/readback preservados; nenhuma nova operação NVS prevista nesta revisão |
 | G4 — bootstrap | ✅ concluído em 30/11/2026 | Conjunto | HTTPS 200, credencial MQTT durável, WSS conectado |
 | G5 — telemetria | ✅ concluído em 30/11/2026 | Conjunto | `state` e `capability_reported` ingeridos e correlacionados |
-| G6 — comando real | ⬜ pendente | Conjunto | `apply_config` chega e termina em `command_applied` |
-| G7 — recuperação | ⏳ reboot único comprovado em 30/11/2026; demais casos pendentes | Conjunto | Reboot, duplicata e falha preservam o estado correto |
+| G6 — comando real | ✅ configuração 10/Plasma com ACK e aceite visual registrados; set_runtime físico pendente | Conjunto | `apply_config` chega e termina em `command_applied` |
+| G7 — recuperação | ⏳ reboot/reconexão registrados; demais aceites continuam pendentes | Conjunto | Reboot, duplicata e falha preservam o estado correto |
 | G8 — aceite | ⬜ pendente | Rodrigo | Pacote de evidências revisado e M0 declarado concluído |
 
 ### Preparação de primeiro boot — atualização de 27/11/2026
 
-**Esta é a atualização vigente; os registros datados abaixo são históricos.**
+**Registro histórico da preparação de 27/11; ver a atualização de 05/12 no início.**
 Cadastro, claim e primeira credencial HTTPS não serão repetidos. R2 técnica
 (22 testes independentes sem skips) e R2.1 documental continuam aprovadas;
 não foi refeita essa revisão. Nenhuma ferramenta foi conectada à placa nesta
@@ -692,3 +699,126 @@ Evidências públicas no i5, mesmo diretório:
 `CONFIRMACAO-BACKEND-L6-20261130.md`. Backups, NVS e captura bruta permanecem
 privados em Windows AppData/Local/EasyLED/FIRSTBOOT-CLAUDE-TAKEOVER-20261129;
 não distribuir.
+
+## RTC1 e estado preservado — 05/12/2026
+
+Consolidação documental de evidências já aceitas; não foi uma nova janela
+física. Os gates G1–G3 foram utilizados no primeiro boot provisionado de
+30/11 (G4/G5), cujos recibos e a evidência L0–L6 permanecem no i5 no pacote
+`easyled-controle-operacional-20261129`. Não repetir cadastro, claim ou
+emissão de credenciais como consequência desta atualização.
+
+G6: a configuração 10/Plasma foi confirmada pelo backend com
+`command_applied` do comando `a11c903a-bd6b-47a3-9f1f-314519fc40dc`, versão
+reportada 10, e aceite visual de Rodrigo, conforme a coordenação registrada.
+A restauração da cena e o transporte SPI/DMA foram tratados nas rodadas
+seguintes; a última imagem operacional registrada é spidma2, SHA-256
+`ed16e9b592187ddc9f8bed6659018dafd46d6e4ba042b31dc909bbe311797747`.
+A gravação só da app e os dois boots dessa imagem são evidência informada
+pelo executor Claude; o binário e o config TLS foram conferidos em software
+por Codex. Não houve nova consulta à placa ou ao ambiente implantado em 05/12.
+
+RTC1: código reconciliado em `7e7123e`, sobre `7ada4de`, na
+[PR #11](https://github.com/rodrigo-s-lange/easyled-firmware/pull/11).
+Os logs da árvore integrada contêm 228/0 checks runtime e 468/0 legado,
+conferidos sem repetir a bateria nesta atualização documental. Parecer
+favorável às duas correções revisadas; a PR continua draft e não foi
+mergeada nem gravada na M0. A capability runtime v2 ainda não é capacidade
+operacional da imagem atualmente instalada.
+
+A pendência de comando em trânsito durante reconfiguração no mesmo boot
+está em [RUNTIME-CONTROL-OPEN-QUESTIONS.md](RUNTIME-CONTROL-OPEN-QUESTIONS.md).
+Manter topologia fixa na preparação da primeira prova set_runtime; publicar
+somente na janela coordenada com backend/Rodrigo. **G7 e G8 permanecem
+pendentes dos seus próprios aceites; M0 não foi declarado concluído.**
+
+## Preparação da primeira prova set_runtime — 05/12/2026 (pós-merge #9/#10)
+
+Trabalho de bancada ainda não realizado nesta atualização; preparação
+independente da placa. [PR #9](https://github.com/rodrigo-s-lange/easyled-firmware/pull/9)
+e [PR #10](https://github.com/rodrigo-s-lange/easyled-firmware/pull/10)
+foram mergeadas em `main` nesta ordem (`81f9b8a`, `059e57e`); a
+[PR #11](https://github.com/rodrigo-s-lange/easyled-firmware/pull/11) teve a
+base atualizada para `main` e permanece **draft**, sem merge. Detalhe da
+imagem preparada a partir dessa árvore integrada (config, hash, tamanho,
+mapa, QEMU): [M0-OPERATIONAL-IMAGE-20261205.md](M0-OPERATIONAL-IMAGE-20261205.md).
+
+### Roteiro concreto para a janela física coordenada (ainda não autorizada)
+
+Nenhum destes passos foi executado. Fica registrado para quando Rodrigo e o
+backend abrirem a janela.
+
+1. **Exclusividade da COM6.** Confirmar que nenhum monitor serial/terminal
+   detém a porta antes de qualquer comando; um único operador por sessão,
+   como nas janelas anteriores. Reconfirmar MAC `08:d1:f9:6b:6b:b0`
+   (`hardware_id=08d1f96b6bb0`) por leitura direta antes de gravar.
+2. **Backup recuperável antes de qualquer escrita.** Backup integral dos 4
+   MiB da flash, hash conferido, igual ao padrão já usado em 03/12 e nas
+   janelas anteriores. Sem backup novo e íntegro, não prosseguir.
+3. **Gravação só da partição `factory` (app), em `0x10000`.** Não tocar
+   `nvs` (`0x9000`), `phy_init` (`0xf000`), `easyled` (`0x190000`,
+   configuração 10/Plasma durável) nem `coredump`. Readback da partição app
+   e comparação de hash **antes do primeiro boot** com a imagem nova.
+4. **Capability v2 e runtime inicial aceitos pelo backend.** No primeiro
+   boot com a imagem nova, confirmar que `capability_reported` é ingerido
+   com a capacidade `set_runtime`/runtime v2 e que o primeiro `state.runtime`
+   reportado (cores do baseline, `color_count` 1..3, revisão inicial) é
+   aceito sem `state_invalid` nem `runtime_revision_ahead`.
+5. **Um ajuste de brilho e um liga/desliga, com a configuração 10 fixa.**
+   Não trocar preset nem disparar `apply_config` nesta prova. Cada ajuste é
+   um `set_runtime` isolado, sem reconfiguração intercalada.
+6. **Correlação ponta a ponta de cada comando.** Para cada `set_runtime`
+   publicado pelo backend: mesmo `command_id` no comando e no ACK; mesma
+   `runtime_revision` no ACK e no `state` reportado em seguida; efeito visual
+   correspondente na matriz 31×12 observado e registrado.
+7. **Reboot.** Confirmar que a configuração durável 10/Plasma volta exatamente
+   como estava (partição `easyled` intacta), que `runtime.revision` reportado
+   pós-boot é `0` (semântica de `SeedReason::Boot`, não a revisão do backend
+   antes do reboot) e que um novo `set_runtime` válido (brilho ou on/off) é
+   aceito normalmente depois do boot.
+8. **Recuperação para `spidma2` em caso de falha crítica.** Se qualquer
+   passo acima falhar de forma não recuperável, restaurar a imagem anterior
+   `0.1.0-m0.7ada4de.1203.spidma2` (hash a reconfirmar por leitura direta do
+   backup, não copiado de registro) pela mesma via de backup/readback já
+   usada em 03/12, preservando identidade e configuração durável.
+
+### Responsabilidades e limites explícitos
+
+- A equipe de backend publica os comandos reais e confirma a ingestão; o
+  firmware/laboratório não emite `set_runtime` por conta própria, não
+  inventa `command_id`, não liga o publicador e não altera serviços do
+  backend.
+- **Não intercalar `apply_config`/presets com `set_runtime` nesta primeira
+  prova.** A lacuna de comando em trânsito durante reconfiguração no mesmo
+  boot ([RUNTIME-CONTROL-OPEN-QUESTIONS.md](RUNTIME-CONTROL-OPEN-QUESTIONS.md))
+  continua sem solução local; manter topologia/configuração fixas evita
+  expor essa lacuna nesta prova, não a resolve.
+- Esta seção não autoriza COM6, gravação, reboot físico ou publicação de
+  comando. G6 (configuração 10/Plasma) já tem aceite anterior registrado;
+  esta prova é sobre `set_runtime`, não sobre repetir G6. G7 e G8 continuam
+  pendentes dos seus próprios aceites; M0 não está concluído.
+
+## Dependências consolidadas e candidato canônico — 05/12/2026
+
+esp-pixels #1 e compositor #2 foram integradas nas respectivas branches
+main, preservando história. Pins do firmware atualizados em `2ce2c63`:
+esp_pixels `eb58447`, compositor `ddd3d09`. Os dois CIs pós-merge passaram.
+Detalhes: [DEPENDENCY-CONSOLIDATION-20261205.md](DEPENDENCY-CONSOLIDATION-20261205.md).
+
+Candidato privado vigente: `0.1.1-m0-rtc1.2ce2c63`, 1159600 bytes, SHA-256
+`8e2184a0139d09cf805eeaf298ff5b76e0a3c757d617bcf3b155cc71d75406a1`.
+SPI/DMA e datas TLS estão habilitados no config gerado; perfil e descritor
+reportam a mesma versão. Slot factory 0x10000/0x180000; imagem não gravada.
+O [relatório](M0-OPERATIONAL-IMAGE-20261205.md) também corrige a comparação
+indevida do ensaio de rede com a spidma2: são dois binários diferentes,
+ambos com SHA-256 de 64 caracteres; a spidma2 tem seleção SPI habilitada.
+Isso não substitui identificação e backup atuais da placa na janela.
+
+A PR #11 permanece draft até a prova física completa de runtime v2. Na
+pré-conferência de leitura do backend, a tabela de runtime existe e o
+publicador continua desativado (PUBLIC_API_BASE_URL não configurado).
+Nenhum serviço foi alterado. A equipe de backend habilita a emissão somente
+na janela autorizada, após confirmar ausência de comandos pendentes.
+Firmware opera a placa com identidade/backup/readback; backend publica e
+confirma ingestão; Rodrigo confirma o efeito visível. Não intercalar
+apply_config/presets. G7/G8 mantêm os respectivos aceites.

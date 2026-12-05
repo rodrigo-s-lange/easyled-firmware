@@ -1360,7 +1360,10 @@ void runNetworkSessionChecks(pixels_network::NetworkSession &session)
 
     CHECK(session.init(cfg) == ESP_OK);
     session.setSubscribeOverrideForTest(fakeSubscribe);
-    static pixels_control::MqttTelemetrySink telemetry(session, kStateTopic, kEventTopic);
+    // This target never offers runtime_control / set_runtime (F5 review,
+    // PARECER-CODEX.md, 04/12/2026): the default buffer size (kMaxCapabilityBytes)
+    // is enough and keeps this QEMU target's tight DRAM budget intact.
+    static pixels_control::MqttTelemetrySink<> telemetry(session, kStateTopic, kEventTopic);
 
     // --- CONNECTED -> rejected SUBACK, then downgraded SUBACK: neither
     // leaves the session ready to publish or receive commands. -----------

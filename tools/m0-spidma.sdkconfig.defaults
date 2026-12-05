@@ -1,0 +1,5 @@
+# Opt-in fragment for the M0 board profile: one physical pixel output
+# (GPIO16, 372 GRB) wired for the SPI+DMA backend instead of RMT. Every
+# other profile must leave CONFIG_PIXELS_TRANSPORT_SPI_DMA at its repo-wide
+# default (n); do not move this into sdkconfig.defaults.
+CONFIG_PIXELS_TRANSPORT_SPI_DMA=y
