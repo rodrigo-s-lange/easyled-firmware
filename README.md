@@ -227,12 +227,16 @@ state and declares `runtime_control.version=2`; `apply_config` retains its
 existing durable semantics. Palette IDs are declared, but `palette_id` patches
 remain rejected in this slice.
 
-As of 2026-12-05, the integrated code at `7e7123e` contains operational base
-`7ada4de`, with the reviewed SPI/DMA pins and TLS defaults. Integrated QEMU
-logs report 228 runtime checks and 468 legacy checks, both with zero failures.
-The PR remains draft; this code has not replaced the M0's `spidma2` image and
-has no physical `set_runtime` acceptance yet. Firmware merging/deployment is
-separate from this software result.
+As of 2026-12-05, [PR #9](https://github.com/rodrigo-s-lange/easyled-firmware/pull/9)
+and [PR #10](https://github.com/rodrigo-s-lange/easyled-firmware/pull/10) (the
+reviewed SPI/DMA pins and TLS defaults) merged into `main` in that order; PR
+#11's base moved to `main` and it remains draft, unmerged. A build from that
+integrated tree (`712579d`) re-ran both QEMU harnesses: 228 runtime checks and
+468 legacy checks, both zero failures. See
+[M0-OPERATIONAL-IMAGE-20261205.md](docs/M0-OPERATIONAL-IMAGE-20261205.md) for
+the generated config, binary hash/size and partition map. This code has not
+replaced the M0's `spidma2` image and has no physical `set_runtime` acceptance
+yet. Firmware merging/deployment is separate from this software result.
 
 The same-boot reconfiguration race is tracked in
 [RUNTIME-CONTROL-OPEN-QUESTIONS.md](docs/RUNTIME-CONTROL-OPEN-QUESTIONS.md).

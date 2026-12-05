@@ -731,3 +731,69 @@ está em [RUNTIME-CONTROL-OPEN-QUESTIONS.md](RUNTIME-CONTROL-OPEN-QUESTIONS.md).
 Manter topologia fixa na preparação da primeira prova set_runtime; publicar
 somente na janela coordenada com backend/Rodrigo. **G7 e G8 permanecem
 pendentes dos seus próprios aceites; M0 não foi declarado concluído.**
+
+## Preparação da primeira prova set_runtime — 05/12/2026 (pós-merge #9/#10)
+
+Trabalho de bancada ainda não realizado nesta atualização; preparação
+independente da placa. [PR #9](https://github.com/rodrigo-s-lange/easyled-firmware/pull/9)
+e [PR #10](https://github.com/rodrigo-s-lange/easyled-firmware/pull/10)
+foram mergeadas em `main` nesta ordem (`81f9b8a`, `059e57e`); a
+[PR #11](https://github.com/rodrigo-s-lange/easyled-firmware/pull/11) teve a
+base atualizada para `main` e permanece **draft**, sem merge. Detalhe da
+imagem preparada a partir dessa árvore integrada (config, hash, tamanho,
+mapa, QEMU): [M0-OPERATIONAL-IMAGE-20261205.md](M0-OPERATIONAL-IMAGE-20261205.md).
+
+### Roteiro concreto para a janela física coordenada (ainda não autorizada)
+
+Nenhum destes passos foi executado. Fica registrado para quando Rodrigo e o
+backend abrirem a janela.
+
+1. **Exclusividade da COM6.** Confirmar que nenhum monitor serial/terminal
+   detém a porta antes de qualquer comando; um único operador por sessão,
+   como nas janelas anteriores. Reconfirmar MAC `08:d1:f9:6b:6b:b0`
+   (`hardware_id=08d1f96b6bb0`) por leitura direta antes de gravar.
+2. **Backup recuperável antes de qualquer escrita.** Backup integral dos 4
+   MiB da flash, hash conferido, igual ao padrão já usado em 03/12 e nas
+   janelas anteriores. Sem backup novo e íntegro, não prosseguir.
+3. **Gravação só da partição `factory` (app), em `0x10000`.** Não tocar
+   `nvs` (`0x9000`), `phy_init` (`0xf000`), `easyled` (`0x190000`,
+   configuração 10/Plasma durável) nem `coredump`. Readback da partição app
+   e comparação de hash **antes do primeiro boot** com a imagem nova.
+4. **Capability v2 e runtime inicial aceitos pelo backend.** No primeiro
+   boot com a imagem nova, confirmar que `capability_reported` é ingerido
+   com a capacidade `set_runtime`/runtime v2 e que o primeiro `state.runtime`
+   reportado (cores do baseline, `color_count` 1..3, revisão inicial) é
+   aceito sem `state_invalid` nem `runtime_revision_ahead`.
+5. **Um ajuste de brilho e um liga/desliga, com a configuração 10 fixa.**
+   Não trocar preset nem disparar `apply_config` nesta prova. Cada ajuste é
+   um `set_runtime` isolado, sem reconfiguração intercalada.
+6. **Correlação ponta a ponta de cada comando.** Para cada `set_runtime`
+   publicado pelo backend: mesmo `command_id` no comando e no ACK; mesma
+   `runtime_revision` no ACK e no `state` reportado em seguida; efeito visual
+   correspondente na matriz 31×12 observado e registrado.
+7. **Reboot.** Confirmar que a configuração durável 10/Plasma volta exatamente
+   como estava (partição `easyled` intacta), que `runtime.revision` reportado
+   pós-boot é `0` (semântica de `SeedReason::Boot`, não a revisão do backend
+   antes do reboot) e que um novo `set_runtime` válido (brilho ou on/off) é
+   aceito normalmente depois do boot.
+8. **Recuperação para `spidma2` em caso de falha crítica.** Se qualquer
+   passo acima falhar de forma não recuperável, restaurar a imagem anterior
+   `0.1.0-m0.7ada4de.1203.spidma2` (hash a reconfirmar por leitura direta do
+   backup, não copiado de registro) pela mesma via de backup/readback já
+   usada em 03/12, preservando identidade e configuração durável.
+
+### Responsabilidades e limites explícitos
+
+- A equipe de backend publica os comandos reais e confirma a ingestão; o
+  firmware/laboratório não emite `set_runtime` por conta própria, não
+  inventa `command_id`, não liga o publicador e não altera serviços do
+  backend.
+- **Não intercalar `apply_config`/presets com `set_runtime` nesta primeira
+  prova.** A lacuna de comando em trânsito durante reconfiguração no mesmo
+  boot ([RUNTIME-CONTROL-OPEN-QUESTIONS.md](RUNTIME-CONTROL-OPEN-QUESTIONS.md))
+  continua sem solução local; manter topologia/configuração fixas evita
+  expor essa lacuna nesta prova, não a resolve.
+- Esta seção não autoriza COM6, gravação, reboot físico ou publicação de
+  comando. G6 (configuração 10/Plasma) já tem aceite anterior registrado;
+  esta prova é sobre `set_runtime`, não sobre repetir G6. G7 e G8 continuam
+  pendentes dos seus próprios aceites; M0 não está concluído.
