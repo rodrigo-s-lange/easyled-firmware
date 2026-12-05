@@ -380,7 +380,7 @@ extern "C" void app_main()
         // fragment, embedded into the real pixels_firmware::StateReport/serializeState()
         // via runtime_json_fragment -- exactly what main.cpp's own periodic state publish
         // does, not a parallel document builder.
-        char runtime_fragment[384]{};
+        char runtime_fragment[kRuntimeObjectWorstCaseBytes]{};
         size_t runtime_fragment_size = 0;
         CHECK(serializeRuntimeObject(state, runtime_fragment, sizeof(runtime_fragment),
                                      runtime_fragment_size) == ESP_OK);
@@ -398,7 +398,7 @@ extern "C" void app_main()
         report.last_applied_command_id = nullptr;
         report.runtime_json_fragment = runtime_fragment;
 
-        char state_buffer[1024]{};
+        char state_buffer[pixels_firmware::kMaxStateBytes + kRuntimeObjectWorstCaseBytes]{};
         size_t state_size = 0;
         const esp_err_t state_result =
             pixels_firmware::serializeState(report, state_buffer, sizeof(state_buffer), state_size);
@@ -530,8 +530,12 @@ extern "C" void app_main()
         CHECK(cJSON_IsNumber(revision) && static_cast<int>(revision->valuedouble) == 13);
         cJSON_Delete(event);
 
-        // The compositor was never touched by a rejected command.
-        CHECK(readPixel(sink, 0).r == 255 && readPixel(sink, 0).g == 0 && readPixel(sink, 0).b == 0);
+        // The compositor was never touched by THIS rejected command --
+        // pixel 0 still reflects whatever Section 6's own (now correctly
+        // applied, fixture-driven) #FF8000 patch last rendered, not
+        // Section 4's original red; a boot-mismatch rejection here must
+        // not disturb it further.
+        CHECK(readPixel(sink, 0).r == 0xFF && readPixel(sink, 0).g == 0x80 && readPixel(sink, 0).b == 0x00);
     }
 
     // =========================================================================
@@ -624,6 +628,517 @@ extern "C" void app_main()
         CHECK(cJSON_IsString(second_type) &&
              std::strcmp(second_type->valuestring, "command_applied") == 0);
         cJSON_Delete(second_event);
+    }
+
+    // =========================================================================
+    // Section 11 -- F1 (PARECER-CODEX.md review, 04/12/2026): a
+    // brightness-only patch over a palette-sourced segment must NOT
+    // disturb its colour source. Before the fix, seed() always forced
+    // color_count=1 and materialize() unconditionally switched to
+    // FX_COLOR_SOURCE_COLORS on every materialize call once seeded,
+    // flipping a palette-driven segment to COLORS on an unrelated
+    // brightness adjustment (review probe:
+    // brightness_keeps_color_source=FAIL actual=1 expected=0).
+    // =========================================================================
+    {
+        static FakeSink palette_sink;
+        palette_sink.configure(1, 20, 20);
+        static esp_pixels_composer::Composer palette_composer;
+        CHECK(palette_composer.build(palette_sink) == ESP_OK);
+        esp_pixels_fx::FxParams palette_params{}; // default: PALETTE source, FX_PAL_RAINBOW
+        CHECK(palette_composer.addSegment(0, 20, esp_pixels_fx::FX_SOLID, palette_params, 255,
+                                          esp_pixels_composer::BlendMode::Replace, 255, false, 1) ==
+             ESP_OK);
+        CHECK(palette_composer.renderFrame(100) == ESP_OK);
+
+        esp_pixels_composer::AtScene palette_baseline{};
+        palette_baseline.count = 1;
+        palette_baseline.brightness = 255;
+        palette_baseline.segments[0].start = 0;
+        palette_baseline.segments[0].stop = 20;
+        palette_baseline.segments[0].effect_id = esp_pixels_fx::FX_SOLID;
+        palette_baseline.segments[0].params = palette_params;
+        palette_baseline.segments[0].brightness = 255;
+        palette_baseline.segments[0].id = 1;
+
+        FakeJournal journal;
+        CapturingEventSink sink_events;
+        FixedTimestampSource clock;
+        RuntimeState state;
+        state.seed(palette_baseline);
+        ManualCompositorTarget target(palette_composer, palette_baseline);
+        Executor executor(journal, sink_events, clock, "11111111-1111-4111-8111-111111111111",
+                          "44444444-4444-4444-8444-444444444444", 4, state, target);
+
+        static const char brightness_only_command[] =
+            "{\"command_id\":\"cccccccc-cccc-4ccc-8ccc-cccccccccccc\",\"type\":\"set_runtime\","
+            "\"requested_at\":\"2026-12-04T12:00:00Z\",\"requested_by\":{\"actor_type\":"
+            "\"tenant-operator\",\"actor_id\":\"55555555-5555-4555-8555-555555555555\"},"
+            "\"idempotency_key\":\"dddddddd-dddd-4ddd-8ddd-dddddddddddd\",\"payload\":{"
+            "\"runtime_revision\":1,\"base_revision\":0,\"base_boot_counter\":4,"
+            "\"hardware_binding_id\":\"44444444-4444-4444-8444-444444444444\","
+            "\"patch\":{\"segments\":[{\"segment_index\":0,\"brightness\":128}]}}}";
+        CHECK(executor.execute(brightness_only_command, sizeof(brightness_only_command) - 1) == ESP_OK);
+        CHECK(state.revision() == 1);
+
+        esp_pixels_composer::AtScene materialized{};
+        state.materialize(palette_baseline, materialized);
+        CHECK(materialized.segments[0].params.color_source == esp_pixels_fx::FX_COLOR_SOURCE_PALETTE);
+        CHECK(materialized.segments[0].params.palette == esp_pixels_fx::FX_PAL_RAINBOW);
+        CHECK(materialized.segments[0].brightness == 128);
+    }
+
+    // =========================================================================
+    // Section 12 -- F1 continued: a three-distinct-colours patch must
+    // apply ALL THREE accepted colour slots to the materialized scene and
+    // the serialized runtime report, not just colors[0] (review probe:
+    // all_three_colors_rendered=FAIL second=00FF00 third=0000FF -- slots
+    // 1/2 silently kept the old baseline values).
+    // =========================================================================
+    {
+        static FakeSink three_color_sink;
+        three_color_sink.configure(1, 20, 20);
+        static esp_pixels_composer::Composer three_color_composer;
+        CHECK(three_color_composer.build(three_color_sink) == ESP_OK);
+        esp_pixels_fx::FxParams seed_params{};
+        seed_params.color[0] = {0, 255, 0};
+        seed_params.color[1] = {0, 0, 255};
+        seed_params.color[2] = {255, 255, 0};
+        seed_params.color_source = esp_pixels_fx::FX_COLOR_SOURCE_COLORS;
+        CHECK(three_color_composer.addSegment(0, 20, esp_pixels_fx::FX_SOLID, seed_params, 255,
+                                              esp_pixels_composer::BlendMode::Replace, 255, false,
+                                              1) == ESP_OK);
+        CHECK(three_color_composer.renderFrame(100) == ESP_OK);
+
+        esp_pixels_composer::AtScene three_color_baseline{};
+        three_color_baseline.count = 1;
+        three_color_baseline.brightness = 255;
+        three_color_baseline.segments[0].start = 0;
+        three_color_baseline.segments[0].stop = 20;
+        three_color_baseline.segments[0].effect_id = esp_pixels_fx::FX_SOLID;
+        three_color_baseline.segments[0].params = seed_params;
+        three_color_baseline.segments[0].brightness = 255;
+        three_color_baseline.segments[0].id = 1;
+
+        FakeJournal journal;
+        CapturingEventSink sink_events;
+        FixedTimestampSource clock;
+        RuntimeState state;
+        state.seed(three_color_baseline);
+        ManualCompositorTarget target(three_color_composer, three_color_baseline);
+        Executor executor(journal, sink_events, clock, "11111111-1111-4111-8111-111111111111",
+                          "44444444-4444-4444-8444-444444444444", 4, state, target);
+
+        static const char three_colors_command[] =
+            "{\"command_id\":\"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee\",\"type\":\"set_runtime\","
+            "\"requested_at\":\"2026-12-04T12:00:01Z\",\"requested_by\":{\"actor_type\":"
+            "\"tenant-operator\",\"actor_id\":\"55555555-5555-4555-8555-555555555555\"},"
+            "\"idempotency_key\":\"ffffffff-ffff-4fff-8fff-ffffffffffff\",\"payload\":{"
+            "\"runtime_revision\":1,\"base_revision\":0,\"base_boot_counter\":4,"
+            "\"hardware_binding_id\":\"44444444-4444-4444-8444-444444444444\","
+            "\"patch\":{\"segments\":[{\"segment_index\":0,"
+            "\"colors\":[\"#ABCDEF\",\"#010203\",\"#445566\"]}]}}}";
+        CHECK(executor.execute(three_colors_command, sizeof(three_colors_command) - 1) == ESP_OK);
+        CHECK(state.revision() == 1);
+
+        esp_pixels_composer::AtScene materialized{};
+        state.materialize(three_color_baseline, materialized);
+        CHECK(materialized.segments[0].params.color_source == esp_pixels_fx::FX_COLOR_SOURCE_COLORS);
+        CHECK(materialized.segments[0].params.color[0].r == 0xAB &&
+             materialized.segments[0].params.color[0].g == 0xCD &&
+             materialized.segments[0].params.color[0].b == 0xEF);
+        CHECK(materialized.segments[0].params.color[1].r == 0x01 &&
+             materialized.segments[0].params.color[1].g == 0x02 &&
+             materialized.segments[0].params.color[1].b == 0x03);
+        CHECK(materialized.segments[0].params.color[2].r == 0x44 &&
+             materialized.segments[0].params.color[2].g == 0x55 &&
+             materialized.segments[0].params.color[2].b == 0x66);
+
+        // The real compositor actually rendered slot 0 (primary) on the pixels.
+        const esp_pixels_fx::CRGB pixel = readPixel(three_color_sink, 0);
+        CHECK(pixel.r == 0xAB && pixel.g == 0xCD && pixel.b == 0xEF);
+
+        char fragment[kRuntimeObjectWorstCaseBytes]{};
+        size_t fragment_size = 0;
+        CHECK(serializeRuntimeObject(state, fragment, sizeof(fragment), fragment_size) == ESP_OK);
+        cJSON *runtime_json = cJSON_ParseWithLengthOpts(fragment, fragment_size, nullptr, false);
+        const cJSON *segments_json =
+            runtime_json ? cJSON_GetObjectItemCaseSensitive(runtime_json, "segments") : nullptr;
+        const cJSON *segment0_json = segments_json ? cJSON_GetArrayItem(segments_json, 0) : nullptr;
+        const cJSON *colors_json =
+            segment0_json ? cJSON_GetObjectItemCaseSensitive(segment0_json, "colors") : nullptr;
+        CHECK(cJSON_IsArray(colors_json) && cJSON_GetArraySize(colors_json) == 3);
+        CHECK(cJSON_IsString(cJSON_GetArrayItem(colors_json, 1)) &&
+             std::strcmp(cJSON_GetArrayItem(colors_json, 1)->valuestring, "#010203") == 0);
+        CHECK(cJSON_IsString(cJSON_GetArrayItem(colors_json, 2)) &&
+             std::strcmp(cJSON_GetArrayItem(colors_json, 2)->valuestring, "#445566") == 0);
+        cJSON_Delete(runtime_json);
+    }
+
+    // =========================================================================
+    // Section 13 -- F2 (PARECER-CODEX.md review): config A -> runtime
+    // adjustment -> config/preset B durably lands -> partial adjustment.
+    // Reproduces main.cpp's own missing call site: without reseeding
+    // RuntimeState against the NEW baseline when a durable
+    // apply_config/activate_preset lands, a later set_runtime would
+    // materialize A's stale segment count/values onto B's topology. Also
+    // proves SeedReason::ConfigChanged advances revision() instead of
+    // recycling 0, so a stale pre-reconfiguration command (base_revision
+    // captured against A) is correctly refused rather than coincidentally
+    // matching after a reset.
+    // =========================================================================
+    {
+        static FakeSink reconfig_sink;
+        reconfig_sink.configure(1, 20, 20);
+        static esp_pixels_composer::Composer reconfig_composer;
+        CHECK(reconfig_composer.build(reconfig_sink) == ESP_OK);
+
+        esp_pixels_fx::FxParams a_params{};
+        a_params.color[0] = {10, 20, 30};
+        a_params.color_source = esp_pixels_fx::FX_COLOR_SOURCE_COLORS;
+        CHECK(reconfig_composer.addSegment(0, 20, esp_pixels_fx::FX_SOLID, a_params, 255,
+                                           esp_pixels_composer::BlendMode::Replace, 255, false,
+                                           1) == ESP_OK);
+        CHECK(reconfig_composer.renderFrame(100) == ESP_OK);
+
+        // The SAME storage ManualCompositorTarget binds by reference and
+        // seed()/materialize() read from -- reassigned in place below to
+        // simulate a durable apply_config/activate_preset landing, exactly
+        // as main.cpp's own TransactionalPixelActivationTarget::
+        // active_scene_ is reassigned and RuntimeCompositorAdapter::
+        // baseline() reads it through.
+        esp_pixels_composer::AtScene reconfig_baseline{};
+        reconfig_baseline.count = 1;
+        reconfig_baseline.brightness = 255;
+        reconfig_baseline.segments[0].start = 0;
+        reconfig_baseline.segments[0].stop = 20;
+        reconfig_baseline.segments[0].effect_id = esp_pixels_fx::FX_SOLID;
+        reconfig_baseline.segments[0].params = a_params;
+        reconfig_baseline.segments[0].brightness = 255;
+        reconfig_baseline.segments[0].id = 1;
+
+        FakeJournal journal;
+        CapturingEventSink sink_events;
+        FixedTimestampSource clock;
+        RuntimeState state;
+        state.seed(reconfig_baseline); // Boot
+        CHECK(state.revision() == 0);
+        ManualCompositorTarget target(reconfig_composer, reconfig_baseline);
+        Executor executor(journal, sink_events, clock, "11111111-1111-4111-8111-111111111111",
+                          "44444444-4444-4444-8444-444444444444", 4, state, target);
+
+        // Config A: one runtime adjustment (global brightness 255 -> 150).
+        static const char adjust_a[] =
+            "{\"command_id\":\"c1111111-1111-4111-8111-111111111111\",\"type\":\"set_runtime\","
+            "\"requested_at\":\"2026-12-04T13:00:00Z\",\"requested_by\":{\"actor_type\":"
+            "\"tenant-operator\",\"actor_id\":\"55555555-5555-4555-8555-555555555555\"},"
+            "\"idempotency_key\":\"c2222222-2222-4222-8222-222222222222\",\"payload\":{"
+            "\"runtime_revision\":1,\"base_revision\":0,\"base_boot_counter\":4,"
+            "\"hardware_binding_id\":\"44444444-4444-4444-8444-444444444444\","
+            "\"patch\":{\"brightness\":150}}}";
+        CHECK(executor.execute(adjust_a, sizeof(adjust_a) - 1) == ESP_OK);
+        CHECK(state.revision() == 1);
+
+        // Config/preset B durably lands: two segments, different topology.
+        // Reconfigure the real compositor first (as apply_config's own
+        // executor would), then reassign the shared baseline storage and
+        // reseed.
+        esp_pixels_composer::SegmentSpec b_specs[2]{};
+        esp_pixels_fx::FxParams b_params0{};
+        b_params0.color[0] = {40, 50, 60};
+        b_params0.color_source = esp_pixels_fx::FX_COLOR_SOURCE_COLORS;
+        b_specs[0].start = 0;
+        b_specs[0].stop = 10;
+        b_specs[0].effect_id = esp_pixels_fx::FX_SOLID;
+        b_specs[0].params = b_params0;
+        b_specs[0].brightness = 255;
+        b_specs[0].id = 1;
+        esp_pixels_fx::FxParams b_params1{};
+        b_params1.color[0] = {70, 80, 90};
+        b_params1.color_source = esp_pixels_fx::FX_COLOR_SOURCE_COLORS;
+        b_specs[1].start = 10;
+        b_specs[1].stop = 20;
+        b_specs[1].effect_id = esp_pixels_fx::FX_SOLID;
+        b_specs[1].params = b_params1;
+        b_specs[1].brightness = 255;
+        b_specs[1].id = 2;
+        CHECK(reconfig_composer.applyConfig(b_specs, 2) == ESP_OK);
+        CHECK(reconfig_composer.renderFrame(200) == ESP_OK);
+
+        reconfig_baseline.count = 2;
+        reconfig_baseline.brightness = 255;
+        reconfig_baseline.segments[0] = b_specs[0];
+        reconfig_baseline.segments[1] = b_specs[1];
+
+        state.seed(reconfig_baseline, SeedReason::ConfigChanged);
+        CHECK(state.revision() == 2); // advanced by 1, never recycled to 0
+
+        // A stale command whose base_revision (1) was captured against A,
+        // BEFORE the reseed, is now correctly refused -- base_revision_
+        // mismatch, not a coincidental match.
+        static const char stale_command[] =
+            "{\"command_id\":\"c3333333-3333-4333-8333-333333333333\",\"type\":\"set_runtime\","
+            "\"requested_at\":\"2026-12-04T13:00:05Z\",\"requested_by\":{\"actor_type\":"
+            "\"tenant-operator\",\"actor_id\":\"55555555-5555-4555-8555-555555555555\"},"
+            "\"idempotency_key\":\"c4444444-4444-4444-8444-444444444444\",\"payload\":{"
+            "\"runtime_revision\":2,\"base_revision\":1,\"base_boot_counter\":4,"
+            "\"hardware_binding_id\":\"44444444-4444-4444-8444-444444444444\","
+            "\"patch\":{\"on\":false}}}";
+        CHECK(executor.execute(stale_command, sizeof(stale_command) - 1) == ESP_OK);
+        CHECK(state.revision() == 2); // rejected, unchanged
+
+        cJSON *stale_event = cJSON_Parse(sink_events.last());
+        const cJSON *stale_type = cJSON_GetObjectItemCaseSensitive(stale_event, "event_type");
+        const cJSON *stale_payload = cJSON_GetObjectItemCaseSensitive(stale_event, "payload");
+        const cJSON *stale_reason =
+            stale_payload ? cJSON_GetObjectItemCaseSensitive(stale_payload, "reason_code") : nullptr;
+        CHECK(cJSON_IsString(stale_type) && std::strcmp(stale_type->valuestring, "command_failed") == 0);
+        CHECK(cJSON_IsString(stale_reason) &&
+             std::strcmp(stale_reason->valuestring, "base_revision_mismatch") == 0);
+        cJSON_Delete(stale_event);
+
+        // Partial adjustment against B with the CORRECT new base succeeds
+        // and materializes onto B's topology -- segment index 1 exists
+        // only in B, proving the reseed updated segment_count_/identity,
+        // not just the global brightness/on fields.
+        static const char adjust_b[] =
+            "{\"command_id\":\"c5555555-5555-4555-8555-555555555555\",\"type\":\"set_runtime\","
+            "\"requested_at\":\"2026-12-04T13:00:10Z\",\"requested_by\":{\"actor_type\":"
+            "\"tenant-operator\",\"actor_id\":\"55555555-5555-4555-8555-555555555555\"},"
+            "\"idempotency_key\":\"c6666666-6666-4666-8666-666666666666\",\"payload\":{"
+            "\"runtime_revision\":3,\"base_revision\":2,\"base_boot_counter\":4,"
+            "\"hardware_binding_id\":\"44444444-4444-4444-8444-444444444444\","
+            "\"patch\":{\"segments\":[{\"segment_index\":1,\"brightness\":42}]}}}";
+        CHECK(executor.execute(adjust_b, sizeof(adjust_b) - 1) == ESP_OK);
+        CHECK(state.revision() == 3);
+
+        cJSON *applied_event = cJSON_Parse(sink_events.last());
+        const cJSON *applied_type = cJSON_GetObjectItemCaseSensitive(applied_event, "event_type");
+        CHECK(cJSON_IsString(applied_type) &&
+             std::strcmp(applied_type->valuestring, "command_applied") == 0);
+        cJSON_Delete(applied_event);
+
+        esp_pixels_composer::AtScene materialized_final{};
+        state.materialize(reconfig_baseline, materialized_final);
+        CHECK(materialized_final.count == 2);
+        CHECK(materialized_final.segments[1].brightness == 42);
+        CHECK(materialized_final.segments[0].brightness == 255); // B's own baseline, untouched
+    }
+
+    // =========================================================================
+    // Section 14 -- F3 (PARECER-CODEX.md review): a full
+    // esp_pixels_composer::MAX_SEGMENTS runtime object must fit
+    // kRuntimeObjectWorstCaseBytes, and the complete StateReport embedding
+    // it must fit the same worst-case budget pixels_control_runtime.hpp's
+    // MqttTelemetrySink::buffer_ now uses (computed here from the same
+    // public constants, without a new dependency on that component) --
+    // the exact ESP_ERR_INVALID_SIZE the review probe hit at only 3
+    // segments (384-byte buffer, 384-byte output) must not recur at the
+    // declared capability ceiling.
+    // =========================================================================
+    {
+        // Mirrors pixels_control_runtime.hpp's kStateWithRuntimeWorstCaseBytes
+        // without depending on that component (see this file's own header
+        // comment on why no second, hand-built state document path exists).
+        constexpr size_t kStateBufferBytesForTest =
+            pixels_firmware::kMaxStateBytes + kRuntimeObjectWorstCaseBytes;
+
+        esp_pixels_composer::AtScene full_baseline{};
+        full_baseline.count = esp_pixels_composer::MAX_SEGMENTS;
+        full_baseline.brightness = 255;
+        for (uint8_t i = 0; i < esp_pixels_composer::MAX_SEGMENTS; ++i) {
+            full_baseline.segments[i].start = static_cast<uint16_t>(i);
+            full_baseline.segments[i].stop = static_cast<uint16_t>(i + 1);
+            full_baseline.segments[i].effect_id = esp_pixels_fx::FX_SOLID;
+            full_baseline.segments[i].brightness = 255;
+            full_baseline.segments[i].id = static_cast<uint32_t>(i + 1);
+        }
+
+        RuntimeState full_state;
+        full_state.seed(full_baseline);
+        // Every segment gets 3 colours (the worst case the budget accounts
+        // for) via a real patch, exactly as a backend command would send.
+        RuntimePatch full_patch{};
+        full_patch.segment_count = esp_pixels_composer::MAX_SEGMENTS;
+        for (uint8_t i = 0; i < esp_pixels_composer::MAX_SEGMENTS; ++i) {
+            SegmentPatch &sp = full_patch.segments[i];
+            sp.segment_index = i;
+            sp.has_on = true;
+            sp.on = true;
+            sp.has_brightness = true;
+            sp.brightness = 255;
+            sp.has_effect_id = true;
+            sp.effect_id = 255;
+            sp.color_count = 3;
+            std::memcpy(sp.colors[0], "#FFFFFF", kColorTextBytes);
+            std::memcpy(sp.colors[1], "#FFFFFF", kColorTextBytes);
+            std::memcpy(sp.colors[2], "#FFFFFF", kColorTextBytes);
+            sp.has_speed = true;
+            sp.speed = 255;
+            sp.has_intensity = true;
+            sp.intensity = 255;
+        }
+        PatchError full_error = PatchError::None;
+        RuntimeState full_candidate{};
+        CHECK(full_state.apply(full_patch, 0xFFFFFFFFu, full_error, full_candidate) == ESP_OK);
+        full_state = full_candidate;
+
+        char full_fragment[kRuntimeObjectWorstCaseBytes]{};
+        size_t full_fragment_size = 0;
+        CHECK(serializeRuntimeObject(full_state, full_fragment, sizeof(full_fragment),
+                                     full_fragment_size) == ESP_OK);
+        std::printf("32-segment runtime fragment bytes: %u (budget %u)\n",
+                   static_cast<unsigned>(full_fragment_size),
+                   static_cast<unsigned>(kRuntimeObjectWorstCaseBytes));
+        CHECK(full_fragment_size < kRuntimeObjectWorstCaseBytes);
+
+        pixels_firmware::StateReport full_report{};
+        full_report.device_id = "11111111-1111-4111-8111-111111111111";
+        full_report.hardware_binding_id = "44444444-4444-4444-8444-444444444444";
+        full_report.generation = 1;
+        full_report.boot_counter = 4;
+        full_report.state_sequence = 1;
+        full_report.reported_at = "2026-12-04T13:30:00Z";
+        full_report.firmware_version = "0.1.0-m0.8187c33.1127.p1";
+        full_report.mode = pixels_firmware::DeviceMode::ConfigActive;
+        full_report.config_version = 1;
+        full_report.last_applied_command_id = nullptr;
+        full_report.runtime_json_fragment = full_fragment;
+
+        static char full_state_buffer[kStateBufferBytesForTest]{};
+        size_t full_state_size = 0;
+        const esp_err_t full_state_result = pixels_firmware::serializeState(
+            full_report, full_state_buffer, sizeof(full_state_buffer), full_state_size);
+        CHECK(full_state_result == ESP_OK);
+        std::printf("32-segment state document bytes: %u (budget %u)\n",
+                   static_cast<unsigned>(full_state_size),
+                   static_cast<unsigned>(kStateBufferBytesForTest));
+        CHECK(full_state_size < kStateBufferBytesForTest);
+
+        cJSON *full_state_json =
+            cJSON_ParseWithLengthOpts(full_state_buffer, full_state_size, nullptr, false);
+        CHECK(cJSON_IsObject(full_state_json));
+        const cJSON *full_runtime = cJSON_GetObjectItemCaseSensitive(full_state_json, "runtime");
+        const cJSON *full_segments =
+            full_runtime ? cJSON_GetObjectItemCaseSensitive(full_runtime, "segments") : nullptr;
+        CHECK(cJSON_IsArray(full_segments) &&
+             cJSON_GetArraySize(full_segments) == esp_pixels_composer::MAX_SEGMENTS);
+        cJSON_Delete(full_state_json);
+    }
+
+    // =========================================================================
+    // Section 15 -- F4 (PARECER-CODEX.md review): three more scenarios the
+    // review asked for directly -- a 0->3 revision jump followed by a
+    // base=3 adjustment, a missing-required-field envelope, and a wrong
+    // hardware_binding_id (Section 9 only varies boot_counter).
+    // =========================================================================
+    {
+        // (a) 0 -> 3 jump (matching the review's separate probes/ target:
+        // "PROBE backend_revision_exact=PASS revision=3 apply_rc=0"),
+        // followed by a base=3 adjustment -- apply() adopts the backend's
+        // runtime_revision verbatim even across a multi-step jump.
+        {
+            FakeJournal journal;
+            CapturingEventSink sink_events;
+            FixedTimestampSource clock;
+            RuntimeState state;
+            state.seed(baseline);
+            ManualCompositorTarget target(composer, baseline);
+            Executor executor(journal, sink_events, clock, "11111111-1111-4111-8111-111111111111",
+                              "44444444-4444-4444-8444-444444444444", 4, state, target);
+
+            static const char jump_command[] =
+                "{\"command_id\":\"d1111111-1111-4111-8111-111111111111\",\"type\":\"set_runtime\","
+                "\"requested_at\":\"2026-12-04T14:00:00Z\",\"requested_by\":{\"actor_type\":"
+                "\"tenant-operator\",\"actor_id\":\"55555555-5555-4555-8555-555555555555\"},"
+                "\"idempotency_key\":\"d2222222-2222-4222-8222-222222222222\",\"payload\":{"
+                "\"runtime_revision\":3,\"base_revision\":0,\"base_boot_counter\":4,"
+                "\"hardware_binding_id\":\"44444444-4444-4444-8444-444444444444\","
+                "\"patch\":{\"on\":true}}}";
+            CHECK(state.revision() == 0);
+            CHECK(executor.execute(jump_command, sizeof(jump_command) - 1) == ESP_OK);
+            CHECK(state.revision() == 3);
+
+            static const char follow_up[] =
+                "{\"command_id\":\"d3333333-3333-4333-8333-333333333333\",\"type\":\"set_runtime\","
+                "\"requested_at\":\"2026-12-04T14:00:01Z\",\"requested_by\":{\"actor_type\":"
+                "\"tenant-operator\",\"actor_id\":\"55555555-5555-4555-8555-555555555555\"},"
+                "\"idempotency_key\":\"d4444444-4444-4444-8444-444444444444\",\"payload\":{"
+                "\"runtime_revision\":4,\"base_revision\":3,\"base_boot_counter\":4,"
+                "\"hardware_binding_id\":\"44444444-4444-4444-8444-444444444444\","
+                "\"patch\":{\"brightness\":200}}}";
+            CHECK(executor.execute(follow_up, sizeof(follow_up) - 1) == ESP_OK);
+            CHECK(state.revision() == 4);
+            CHECK(state.brightness() == 200);
+        }
+
+        // (b) a missing required field (hardware_binding_id absent
+        // entirely) is an invalid envelope, not a boot/binding mismatch --
+        // rejected before any guard check, state untouched.
+        {
+            FakeJournal journal;
+            CapturingEventSink sink_events;
+            FixedTimestampSource clock;
+            RuntimeState state;
+            state.seed(baseline);
+            ManualCompositorTarget target(composer, baseline);
+            Executor executor(journal, sink_events, clock, "11111111-1111-4111-8111-111111111111",
+                              "44444444-4444-4444-8444-444444444444", 4, state, target);
+
+            static const char missing_fields_command[] =
+                "{\"command_id\":\"d5555555-5555-4555-8555-555555555555\",\"type\":\"set_runtime\","
+                "\"requested_at\":\"2026-12-04T14:00:02Z\",\"requested_by\":{\"actor_type\":"
+                "\"tenant-operator\",\"actor_id\":\"55555555-5555-4555-8555-555555555555\"},"
+                "\"idempotency_key\":\"d6666666-6666-4666-8666-666666666666\",\"payload\":{"
+                "\"runtime_revision\":1,\"base_revision\":0,"
+                "\"patch\":{\"on\":true}}}";
+            CHECK(state.revision() == 0);
+            CHECK(executor.execute(missing_fields_command, sizeof(missing_fields_command) - 1) ==
+                 ESP_OK);
+            CHECK(state.revision() == 0);
+
+            cJSON *event = cJSON_Parse(sink_events.last());
+            const cJSON *event_type = cJSON_GetObjectItemCaseSensitive(event, "event_type");
+            CHECK(cJSON_IsString(event_type) &&
+                 std::strcmp(event_type->valuestring, "command_rejected") == 0);
+            cJSON_Delete(event);
+        }
+
+        // (c) wrong hardware_binding_id, correct boot_counter -- the other
+        // half of the boot/binding guard Section 9 did not cover.
+        {
+            FakeJournal journal;
+            CapturingEventSink sink_events;
+            FixedTimestampSource clock;
+            RuntimeState state;
+            state.seed(baseline);
+            ManualCompositorTarget target(composer, baseline);
+            Executor executor(journal, sink_events, clock, "11111111-1111-4111-8111-111111111111",
+                              "44444444-4444-4444-8444-444444444444", 4, state, target);
+
+            static const char wrong_binding_command[] =
+                "{\"command_id\":\"d7777777-7777-4777-8777-777777777777\",\"type\":\"set_runtime\","
+                "\"requested_at\":\"2026-12-04T14:00:03Z\",\"requested_by\":{\"actor_type\":"
+                "\"tenant-operator\",\"actor_id\":\"55555555-5555-4555-8555-555555555555\"},"
+                "\"idempotency_key\":\"d8888888-8888-4888-8888-888888888888\",\"payload\":{"
+                "\"runtime_revision\":1,\"base_revision\":0,\"base_boot_counter\":4,"
+                "\"hardware_binding_id\":\"99999999-9999-4999-8999-999999999999\","
+                "\"patch\":{\"on\":true}}}";
+            CHECK(state.revision() == 0);
+            CHECK(executor.execute(wrong_binding_command, sizeof(wrong_binding_command) - 1) == ESP_OK);
+            CHECK(state.revision() == 0);
+
+            cJSON *event = cJSON_Parse(sink_events.last());
+            const cJSON *event_type = cJSON_GetObjectItemCaseSensitive(event, "event_type");
+            const cJSON *payload = cJSON_GetObjectItemCaseSensitive(event, "payload");
+            const cJSON *reason =
+                payload ? cJSON_GetObjectItemCaseSensitive(payload, "reason_code") : nullptr;
+            CHECK(cJSON_IsString(event_type) &&
+                 std::strcmp(event_type->valuestring, "command_failed") == 0);
+            CHECK(cJSON_IsString(reason) &&
+                 std::strcmp(reason->valuestring, "runtime_boot_mismatch") == 0);
+            cJSON_Delete(event);
+        }
     }
 
     std::printf("RUNTIME_CONTROL_VALIDATION checks=%d failures=%d RESULT=%s\n", checks, failures,

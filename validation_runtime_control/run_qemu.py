@@ -1,6 +1,7 @@
 """Run the set_runtime runtime-control validation target in QEMU, never opening a serial port."""
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -24,8 +25,16 @@ def main():
     subprocess.run(merge, check=True)
     command = [args.qemu, "-nographic", "-machine", "esp32", "-nic", "none",
                "-drive", f"file={flash.as_posix()},if=mtd,format=raw", "-no-reboot"]
+    # This QEMU build's own bin/ ships no DLLs of its own and needs
+    # libiconv-2.dll; add Git's mingw64/bin (which has it) to THIS CHILD
+    # PROCESS's own PATH only -- never the parent/session/global PATH, never
+    # a DLL copy into the QEMU install tree.
+    qemu_env = dict(os.environ)
+    mingw64_bin = r"C:\Program Files\Git\mingw64\bin"
+    if os.path.isdir(mingw64_bin):
+        qemu_env["PATH"] = mingw64_bin + os.pathsep + qemu_env.get("PATH", "")
     try:
-        result = subprocess.run(command, capture_output=True, timeout=args.timeout)
+        result = subprocess.run(command, capture_output=True, timeout=args.timeout, env=qemu_env)
         output = result.stdout + result.stderr
         if result.returncode != 0:
             print(f"QEMU exited with code {result.returncode}; check runtime dependencies.", file=sys.stderr)
