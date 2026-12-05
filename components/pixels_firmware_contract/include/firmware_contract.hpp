@@ -138,6 +138,16 @@ struct StateReport {
     const char *active_preset_id = nullptr;
     uint32_t config_version = 0;
     const char *last_applied_command_id = nullptr;
+    /// Optional pre-rendered `runtime` object (ADR-0010 v2 / `set_runtime`):
+    /// exactly the bytes pixels_runtime::serializeRuntimeObject() produced,
+    /// e.g. `{"revision":...,"on":...,"brightness":...,"segments":[...]}`.
+    /// This component never depends on pixels_runtime_control -- it embeds
+    /// whatever well-formed JSON object the caller already rendered, by
+    /// pointer, same technique as `active_preset_id`/
+    /// `last_applied_command_id` being caller-supplied already-validated
+    /// values. Null omits the `runtime` key entirely (e.g. a build without
+    /// runtime-control support).
+    const char *runtime_json_fragment = nullptr;
 };
 
 /// Serializes the provisional retained EasyLED state fixture.
@@ -172,6 +182,28 @@ struct CapabilityManifest {
     uint8_t preset_cache_slots = 0;
     const uint8_t *effect_ids = nullptr;
     size_t effect_count = 0;
+    /// Optional at this generic-serializer layer: version == 0 (the default)
+    /// omits the whole `capabilities.runtime_control` key, preserving
+    /// backward compatibility for builds without `set_runtime` support.
+    /// When a build does offer it (this slice's own main.cpp always sets
+    /// version = 2), both fields are required and serialized as the nested
+    /// `capabilities.runtime_control = {"version":...,
+    /// "max_command_bytes":...}` object, matching
+    /// capability-reported.runtime-control.synthetic.json exactly. The
+    /// backend never dispatches `set_runtime` to a device that omits this or
+    /// reports version 1.
+    uint8_t runtime_control_version = 0;
+    uint32_t runtime_control_max_command_bytes = 0;
+    /// Stable palette catalog ids this build declares (esp_pixels_fx's own
+    /// append-only `FxPaletteId` values, e.g. `0..builtinPaletteCount()-1` --
+    /// see docs/palettes.md), same array convention as effect_ids/
+    /// effect_count above. Optional: a build may declare zero palettes
+    /// (palette_count == 0, palette_ids may be null) while still reporting
+    /// everything else -- `set_runtime`'s own `palette_id` patch field stays
+    /// refused (`palette_catalog_unavailable`) independently of this, until
+    /// the backend's own validation is extended to consume this catalogue.
+    const uint8_t *palette_ids = nullptr;
+    size_t palette_count = 0;
 };
 
 /// Values used to serialize one `capability_reported` event.
