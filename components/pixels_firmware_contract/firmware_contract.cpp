@@ -433,7 +433,7 @@ esp_err_t serializeCapabilityReport(const CapabilityReport &report, char *output
         caps.configured_output_count > caps.max_output_slots || caps.configured_total_pixels == 0 ||
         caps.max_segments == 0 || caps.max_payload_bytes == 0 || caps.custom_param_slots > 3 ||
         caps.effect_count == 0 || caps.effect_count > 32 || caps.effect_ids == nullptr ||
-        caps.runtime_control_version == 0 || caps.runtime_control_max_command_bytes == 0 ||
+        (caps.runtime_control_version != 0 && caps.runtime_control_max_command_bytes == 0) ||
         (caps.palette_count > 0 && caps.palette_ids == nullptr)) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -489,16 +489,20 @@ esp_err_t serializeCapabilityReport(const CapabilityReport &report, char *output
             cJSON_AddNumberToObject(manifest, "preset_cache_slots",
                                    caps.preset_cache_slots) != nullptr;
     }
-    // `capabilities.runtime_control`, per ADR-0010 v2 -- see
-    // CapabilityManifest's own field comments for why this is a nested
-    // object (not flat fields like the ones above) and why it is mandatory.
-    if (ok) {
+    // `capabilities.runtime_control`, per ADR-0010 v2 -- a nested object
+    // (not flat fields like the ones above), optional in this generic
+    // layer: omitted entirely when a build declares no runtime-control
+    // support (version == 0), matching StateReport::runtime_json_fragment's
+    // own null-omits convention and keeping older/runtime-less builds
+    // serializable. Only the main that actually offers set_runtime (this
+    // slice's own main.cpp) sets version to 2, making it mandatory there.
+    if (ok && caps.runtime_control_version != 0) {
         ok = cJSON_AddNumberToObject(runtime_control, "version",
                                      caps.runtime_control_version) != nullptr &&
             cJSON_AddNumberToObject(runtime_control, "max_command_bytes",
                                    caps.runtime_control_max_command_bytes) != nullptr;
     }
-    if (ok) {
+    if (ok && caps.runtime_control_version != 0) {
         cJSON_AddItemToObject(manifest, "runtime_control", runtime_control);
         runtime_control = nullptr;
     }

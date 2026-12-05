@@ -182,8 +182,12 @@ struct CapabilityManifest {
     uint8_t preset_cache_slots = 0;
     const uint8_t *effect_ids = nullptr;
     size_t effect_count = 0;
-    /// Required (nonzero version), per ADR-0010 v2 / `set_runtime`: serialized
-    /// as the nested `capabilities.runtime_control = {"version":...,
+    /// Optional at this generic-serializer layer: version == 0 (the default)
+    /// omits the whole `capabilities.runtime_control` key, preserving
+    /// backward compatibility for builds without `set_runtime` support.
+    /// When a build does offer it (this slice's own main.cpp always sets
+    /// version = 2), both fields are required and serialized as the nested
+    /// `capabilities.runtime_control = {"version":...,
     /// "max_command_bytes":...}` object, matching
     /// capability-reported.runtime-control.synthetic.json exactly. The
     /// backend never dispatches `set_runtime` to a device that omits this or
