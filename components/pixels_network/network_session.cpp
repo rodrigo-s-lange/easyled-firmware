@@ -174,6 +174,14 @@ esp_err_t NetworkSession::start()
     if (!wifi_ready_ || running_.load()) { return ESP_ERR_INVALID_STATE; }
     const esp_err_t err = esp32libfun::wifi.begin(config_.ssid, config_.wifi_password);
     if (err != ESP_OK) { return err; }
+    // Modem sleep (esp-idf's own default once connected, WIFI_PS_MIN_MODEM)
+    // periodically stalls the CPU to cycle the radio off/on; on this chip
+    // the RMT TX driving 372 WS2812 pixels has no DMA and depends on an
+    // ISR feeding its hardware buffer in real time across the whole ~11ms
+    // transmission, so a long enough stall corrupts a bit on the wire.
+    // Disabling power-save removes that source regardless of buffer size
+    // or render content.
+    (void)esp_wifi_set_ps(WIFI_PS_NONE);
     running_ = true;
     wifi_retry_ms_ = 1000;
     next_wifi_retry_us_ = esp_timer_get_time() + 10000000; // Let the initial association finish.

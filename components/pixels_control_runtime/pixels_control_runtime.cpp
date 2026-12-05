@@ -354,10 +354,21 @@ esp_err_t EspPixelRuntimeBackend::rebuild(
     }
     esp_err_t err = shutdown();
     if (err != ESP_OK) { return err; }
-    err = sink_.init(pixels_[0], outputs[0].gpio, outputs[0].pixel_count, outputs[0].order);
+    // Default mem_block_symbols (64, the chip's per-channel minimum) forces
+    // the RMT TX ISR to refill the hardware buffer ~140 times across one
+    // 372-pixel frame; under WiFi/MQTT load that refill can miss its
+    // deadline and corrupt a bit on the wire. Only one RMT channel is in
+    // use here, so there is ample headroom to grow it well past the
+    // minimum without touching esp_pixels/esp32libfun themselves.
+    constexpr size_t kPixelMemBlockSymbols = 256;
+    err = sink_.init(pixels_[0], outputs[0].gpio, outputs[0].pixel_count, outputs[0].order,
+                     /*rgbw=*/false, esp_pixels::Pixels::DEFAULT_RESOLUTION_HZ,
+                     kPixelMemBlockSymbols);
     for (uint8_t i = 1; err == ESP_OK && i < output_count; ++i) {
         err = sink_.addOutput(pixels_[i], outputs[i].gpio, outputs[i].pixel_count,
-                              outputs[i].order);
+                              outputs[i].order, /*rgbw=*/false,
+                              esp_pixels::Pixels::DEFAULT_RESOLUTION_HZ,
+                              kPixelMemBlockSymbols);
     }
     if (err == ESP_OK) { err = composer_.build(sink_); }
     if (err == ESP_OK && ledmap.configured) {

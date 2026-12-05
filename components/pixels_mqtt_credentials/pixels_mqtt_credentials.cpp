@@ -7,11 +7,14 @@
 #include "cJSON.h"
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
+#include "esp_log.h"
 #include "esp_timer.h"
 #include "nvs_flash.h"
 
 namespace pixels_mqtt {
 namespace {
+
+constexpr char kTag[] = "PIXELS_MQTT_CREDENTIALS";
 
 // --- small bounded JSON helpers (own copy, same pattern as
 // pixels_firmware_contract/pixels_payload_adapter -- this component does not
@@ -374,8 +377,11 @@ esp_err_t EspMqttBootstrapClient::requestCredential(const BootstrapRequest &requ
         std::memset(authorization_, 0, sizeof(authorization_));
         return ESP_ERR_NO_MEM;
     }
+    // No set_post_field() call for this empty-body POST: IDF6.0.2's
+    // set_post_field(client, nullptr, 0) tries to clear a Content-Type
+    // header that was never set here, returns ESP_ERR_NOT_FOUND, and that
+    // would short-circuit the chain below before perform() ever runs.
     esp_err_t err = esp_http_client_set_header(client, "Authorization", authorization_);
-    if (err == ESP_OK) { err = esp_http_client_set_post_field(client, nullptr, 0); }
     if (err == ESP_OK) { err = esp_http_client_perform(client); }
     if (err == ESP_OK) {
         result.status_code = esp_http_client_get_status_code(client);
@@ -835,7 +841,7 @@ esp_err_t MqttCredentialCoordinator::doBootstrap()
     request.base_url = config_.base_url;
     request.hardware_id = config_.hardware_id;
     request.bootstrap_token = config_.bootstrap_token;
-    request.ca_pem = nullptr; // bootstrap HTTPS uses the IDF certificate bundle
+    request.ca_pem = config_.bootstrap_ca_pem;
     request.timeout_ms = config_.timeout_ms;
     request.destination = response_buffer_;
     request.capacity = sizeof(response_buffer_);
@@ -845,6 +851,7 @@ esp_err_t MqttCredentialCoordinator::doBootstrap()
         // Timeout/reset/no response: the request may have been issued and
         // the response merely lost -- ask again after backoff, exactly as a
         // malformed/rejected 200 body would, never a provisioning fault.
+        ESP_LOGW(kTag, "bootstrap request transport error: %s", esp_err_to_name(transport_err));
         scheduleNextAttempt(false, 0);
         return ESP_FAIL;
     }
