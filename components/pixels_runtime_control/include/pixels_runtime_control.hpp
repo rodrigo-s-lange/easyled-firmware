@@ -204,22 +204,43 @@ struct SegmentRuntimeState {
     uint8_t intensity = 128;
 };
 
+/// Distinguishes the two times seed() runs. `Boot` resets `revision()` to 0
+/// (ADR-0010: "after a reboot the volatile runtime is lost: the device
+/// reports revision 0"). `ConfigChanged` is for a later reseed within the
+/// SAME boot, when a new apply_config/activate_preset durably lands;
+/// revision instead advances by exactly 1 rather than resetting to 0 -- a
+/// mid-boot reset to 0 would let a stale pre-reconfiguration command (whose
+/// base_revision was captured as 0 earlier in this same boot) spuriously
+/// match again, since hardware_binding_id/base_boot_counter only change
+/// across reboots and cannot distinguish two config epochs within one.
+enum class SeedReason {
+    Boot,
+    ConfigChanged,
+};
+
 /// Volatile (never NVS-persisted) effective runtime state for the whole
 /// device: one global on/brightness plus one entry per durable segment.
-/// `revision()` starts at 0 on every boot/seed() and increments by exactly 1
-/// per successfully applied patch, matching ADR-0010 ("after a reboot the
-/// volatile runtime is lost: the device reports revision 0").
+/// `revision()` starts at 0 on every boot/seed(SeedReason::Boot) and
+/// increments by exactly 1 per successfully applied patch or per later
+/// SeedReason::ConfigChanged reseed, matching ADR-0010 ("after a reboot the
+/// volatile runtime is lost: the device reports revision 0") while never
+/// recycling 0 again within the same boot.
 class RuntimeState {
 public:
     /// Resets the effective state from the durable baseline scene's own
     /// topology (segment identity, geometry-implied count, and starting
-    /// brightness/effect/colour/speed/intensity values) and resets the
-    /// revision to 0. Call once at boot after durable restore, and again
-    /// whenever a NEW apply_config/activate_preset lands (a structural
-    /// configuration change invalidates any in-flight volatile overlay).
+    /// brightness/effect/colour/speed/intensity values; per-segment colour
+    /// source/colours are left at the baseline's own values until a later
+    /// patch explicitly supplies colours -- see materialize()). Call once at
+    /// boot after durable restore with `reason = Boot`, and again with
+    /// `reason = ConfigChanged` whenever a NEW apply_config/activate_preset
+    /// durably lands later (a structural configuration change invalidates
+    /// any in-flight volatile overlay).
     /// @param baseline The durably-confirmed scene (e.g.
     ///        TransactionalPixelActivationTarget's own active scene).
-    void seed(const esp_pixels_composer::AtScene &baseline);
+    /// @param reason Boot (resets revision to 0) or ConfigChanged (advances
+    ///        revision by 1, never recycling 0 within the same boot).
+    void seed(const esp_pixels_composer::AtScene &baseline, SeedReason reason = SeedReason::Boot);
 
     /// Current revision; 0 means "never successfully patched since seed()".
     uint32_t revision() const { return revision_; }
@@ -255,11 +276,16 @@ public:
                     RuntimeState &candidate) const;
 
     /// Builds the scene to hand to the compositor: baseline topology/
-    /// geometry/identity verbatim, with brightness/effect_id/colour[0]/
-    /// speed/intensity overridden per this object's current effective
-    /// values. `on == false` (global or per-segment) materializes as
-    /// brightness 0 while the stored brightness field itself is untouched --
-    /// ADR-0010's "on=false keeps brightness... on=true restores them".
+    /// geometry/identity verbatim, with brightness/effect_id/speed/intensity
+    /// overridden per this object's current effective values. Colour source
+    /// and colour slots are left exactly as the baseline carries them unless
+    /// a patch has set this segment's `color_count > 0`, in which case all
+    /// `color_count` accepted slots (1..3) are applied and the source
+    /// switches to `FX_COLOR_SOURCE_COLORS` -- a brightness/speed-only patch
+    /// never disturbs a palette-sourced segment. `on == false` (global or
+    /// per-segment) materializes as brightness 0 while the stored brightness
+    /// field itself is untouched -- ADR-0010's "on=false keeps brightness...
+    /// on=true restores them".
     /// @param baseline The same durable scene seed() was last called with.
     /// @param out Receives the materialized scene.
     void materialize(const esp_pixels_composer::AtScene &baseline,
@@ -304,6 +330,25 @@ esp_err_t serializeRuntimeEvent(pixels_firmware::EventType type, const char *dev
                                 const char *command_id, const char *event_at,
                                 uint32_t runtime_revision, const char *reason_code, char *output,
                                 size_t capacity, size_t &size);
+
+/// Worst-case byte length of ONE serializeRuntimeObject() segment entry:
+/// `{"segment_index":255,"on":false,"brightness":255,"effect_id":255,
+/// "colors":["#RRGGBB","#RRGGBB","#RRGGBB"],"speed":255,"intensity":255}`
+/// measures 133 bytes (segment_index capped at kMaxSegments-1, two-digit);
+/// rounded well past that for cJSON_PrintPreallocated's own internal
+/// pre-check margin -- observed failing to print an ACTUAL 384-byte
+/// 3-segment document into a 384-byte buffer (`ESP_ERR_INVALID_SIZE`).
+constexpr size_t kSegmentJsonWorstCaseBytes = 160;
+
+/// Worst-case serializeRuntimeObject() output across
+/// esp_pixels_composer::MAX_SEGMENTS segments, plus the fixed
+/// `{"revision":...,"on":...,"brightness":...,"segments":[]}` envelope and
+/// NUL/print-margin headroom. Size any buffer passed to
+/// serializeRuntimeObject() -- and any buffer that must hold a StateReport
+/// with a non-null runtime_json_fragment after embedding -- to at least
+/// this.
+constexpr size_t kRuntimeObjectWorstCaseBytes =
+    64 + esp_pixels_composer::MAX_SEGMENTS * kSegmentJsonWorstCaseBytes;
 
 /// Serializes the complete effective `runtime` object for the `state`
 /// message, matching

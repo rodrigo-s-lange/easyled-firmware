@@ -328,19 +328,6 @@ esp_pixels_fx::CRGB colorHexToCrgb(const char text[kColorTextBytes])
     return color;
 }
 
-void crgbToColorHex(const esp_pixels_fx::CRGB &color, char out[kColorTextBytes])
-{
-    static const char *digits = "0123456789ABCDEF";
-    out[0] = '#';
-    out[1] = digits[color.r >> 4];
-    out[2] = digits[color.r & 0x0F];
-    out[3] = digits[color.g >> 4];
-    out[4] = digits[color.g & 0x0F];
-    out[5] = digits[color.b >> 4];
-    out[6] = digits[color.b & 0x0F];
-    out[7] = '\0';
-}
-
 constexpr const char *kReasonPatchInvalid = "patch_invalid";
 constexpr const char *kReasonBaseRevisionMismatch = "base_revision_mismatch";
 constexpr const char *kReasonActivationFailed = "activation_failed";
@@ -500,9 +487,9 @@ esp_err_t parseSetRuntimeCommand(const char *json, size_t size, RuntimeCommand &
     return ESP_OK;
 }
 
-void RuntimeState::seed(const esp_pixels_composer::AtScene &baseline)
+void RuntimeState::seed(const esp_pixels_composer::AtScene &baseline, SeedReason reason)
 {
-    revision_ = 0;
+    revision_ = reason == SeedReason::Boot ? 0 : revision_ + 1;
     on_ = true;
     brightness_ = baseline.brightness;
     segment_count_ = baseline.count > kMaxSegments ? kMaxSegments : baseline.count;
@@ -521,8 +508,9 @@ void RuntimeState::seed(const esp_pixels_composer::AtScene &baseline)
         dest.effect_id = source.effect_id;
         dest.speed = source.params.speed;
         dest.intensity = source.params.intensity;
-        dest.color_count = 1;
-        crgbToColorHex(source.params.color[0], dest.colors[0]);
+        // color_count stays 0 (SegmentRuntimeState's default): the baseline's
+        // own color_source/colors are preserved verbatim by materialize()'s
+        // `out = baseline` until a patch explicitly supplies colors.
     }
 }
 
@@ -578,7 +566,9 @@ void RuntimeState::materialize(const esp_pixels_composer::AtScene &baseline,
         out.segments[i].params.speed = segment.speed;
         out.segments[i].params.intensity = segment.intensity;
         if (segment.color_count > 0) {
-            out.segments[i].params.color[0] = colorHexToCrgb(segment.colors[0]);
+            for (uint8_t c = 0; c < segment.color_count; ++c) {
+                out.segments[i].params.color[c] = colorHexToCrgb(segment.colors[c]);
+            }
             out.segments[i].params.color_source = esp_pixels_fx::FX_COLOR_SOURCE_COLORS;
         }
     }
