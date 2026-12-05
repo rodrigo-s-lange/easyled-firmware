@@ -797,3 +797,28 @@ backend abrirem a janela.
   comando. G6 (configuração 10/Plasma) já tem aceite anterior registrado;
   esta prova é sobre `set_runtime`, não sobre repetir G6. G7 e G8 continuam
   pendentes dos seus próprios aceites; M0 não está concluído.
+
+## Dependências consolidadas e candidato canônico — 05/12/2026
+
+esp-pixels #1 e compositor #2 foram integradas nas respectivas branches
+main, preservando história. Pins do firmware atualizados em `2ce2c63`:
+esp_pixels `eb58447`, compositor `ddd3d09`. Os dois CIs pós-merge passaram.
+Detalhes: [DEPENDENCY-CONSOLIDATION-20261205.md](DEPENDENCY-CONSOLIDATION-20261205.md).
+
+Candidato privado vigente: `0.1.1-m0-rtc1.2ce2c63`, 1159600 bytes, SHA-256
+`8e2184a0139d09cf805eeaf298ff5b76e0a3c757d617bcf3b155cc71d75406a1`.
+SPI/DMA e datas TLS estão habilitados no config gerado; perfil e descritor
+reportam a mesma versão. Slot factory 0x10000/0x180000; imagem não gravada.
+O [relatório](M0-OPERATIONAL-IMAGE-20261205.md) também corrige a comparação
+indevida do ensaio de rede com a spidma2: são dois binários diferentes,
+ambos com SHA-256 de 64 caracteres; a spidma2 tem seleção SPI habilitada.
+Isso não substitui identificação e backup atuais da placa na janela.
+
+A PR #11 permanece draft até a prova física completa de runtime v2. Na
+pré-conferência de leitura do backend, a tabela de runtime existe e o
+publicador continua desativado (PUBLIC_API_BASE_URL não configurado).
+Nenhum serviço foi alterado. A equipe de backend habilita a emissão somente
+na janela autorizada, após confirmar ausência de comandos pendentes.
+Firmware opera a placa com identidade/backup/readback; backend publica e
+confirma ingestão; Rodrigo confirma o efeito visível. Não intercalar
+apply_config/presets. G7/G8 mantêm os respectivos aceites.

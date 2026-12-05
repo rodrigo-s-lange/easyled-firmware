@@ -238,6 +238,13 @@ the generated config, binary hash/size and partition map. This code has not
 replaced the M0's `spidma2` image and has no physical `set_runtime` acceptance
 yet. Firmware merging/deployment is separate from this software result.
 
+The pixel dependencies are now consolidated in their own `main` branches
+and pinned by firmware commit `2ce2c63`: esp-pixels `eb58447` and composer
+`ddd3d09`, both with passing post-merge CI. See
+[dependency consolidation](docs/DEPENDENCY-CONSOLIDATION-20261205.md).
+PR #11 stays draft until the coordinated physical runtime proof; the new
+private image remains preparation, not evidence of installation.
+
 The same-boot reconfiguration race is tracked in
 [RUNTIME-CONTROL-OPEN-QUESTIONS.md](docs/RUNTIME-CONTROL-OPEN-QUESTIONS.md).
 The review, evidence boundaries and next coordinated proof are recorded in

@@ -4,6 +4,35 @@ Preparação de build, não gravação. Nenhuma COM6, flash, NVS, credencial nov
 ou comando foi tocado nesta rodada. Este documento registra apenas o que foi
 efetivamente conferido no computador.
 
+## Candidato vigente — dependências consolidadas em main
+
+Esta atualização sucede a preparação 712579d descrita como histórico abaixo.
+Código/pins: `2ce2c63d45a00665867b94ad584df229a5c6d52a`, publicado na PR #11.
+esp-pixels `eb58447` e compositor `ddd3d09` agora pertencem a main em seus
+repositórios, ambos com CI pós-merge verde. Ver
+[consolidação](DEPENDENCY-CONSOLIDATION-20261205.md).
+
+- Versão do descritor e do perfil/telemetria, conferidas iguais:
+  `0.1.1-m0-rtc1.2ce2c63`.
+- Binário: **1159600 bytes**; SHA-256
+  `8e2184a0139d09cf805eeaf298ff5b76e0a3c757d617bcf3b155cc71d75406a1`.
+- App `0x10000`, slot `0x180000` (1572864 bytes); folga **413264 bytes**.
+- Config gerado: SPI_DMA=y, HAVE_TIME=y, HAVE_TIME_DATE=y,
+  ESP_MAIN_TASK_STACK_SIZE=24576, ESP_TLS_INSECURE=n, SPIRAM=n.
+- Build privado concluído com rc=0. Comparação do header antes/depois
+  confirma que somente firmware_version mudou; demais bytes idênticos.
+- Arquivo privado no desktop:
+  `C:\Users\Familia\AppData\Local\EasyLED\M0-RTC1-CANONICAL-20261205\build\easyled_firmware.bin`.
+  Header, binário, ELF e logs ficam protegidos e fora do Git/Vault.
+
+O build usa IDF 6.0.2, `SDKCONFIG` no diretório privado novo, defaults do
+produto mais tools/m0-spidma.sdkconfig.defaults e PROJECT_VER explícito
+igual ao firmware_version. Nenhum sdkconfig gerado foi editado à mão.
+Essa imagem **não foi gravada**. A PR #11 permanece draft até a prova
+comando → ACK → state → LEDs na janela coordenada, com configuração 10 fixa.
+
+## Preparação anterior — histórico de 712579d
+
 ## Origem do código
 
 Build a partir de `712579d`: merge local, na árvore isolada
@@ -71,20 +100,26 @@ App em `0x10000`, tamanho `0x180000`, como esperado antes da futura escrita.
 Imagem gerada ocupa `0x11b1b0` de `0x180000`: **26% livre**
 (`idf.py build`/`check_sizes.py`, conferido pela ferramenta, não estimado).
 
-## Discrepância encontrada (registrada, não corrigida retroativamente)
+## Correção de proveniência dos artefatos de 03/12 — conferência em 05/12
 
-O `sdkconfig` resolvido da sessão física de 03/12/2026
-(`SPI-DMA-NETWORK-GATE-20261203/build/sdkconfig`) **não contém nenhuma linha**
-para `CONFIG_PIXELS_TRANSPORT_SPI_DMA` -- nem `=y` nem comentada como
-"is not set". A opção de Kconfig provavelmente ainda não existia nessa árvore
-de origem no momento daquele build, apesar do nome/tag `spidma2`. O SHA-256
-do binário real daquela sessão, recomputado agora
-(`07b605953a4a55005534209a4de8ecdc932d32ef212f6c723cd1f49f2f66b4cf`,
-`build/easyled_firmware.bin`, 1.146.016 bytes), também não corresponde ao
-valor citado em `M0-LAB-CLOSURE-RUNBOOK.md`/`RUNTIME-CONTROL-REVIEW-20261205.md`
-(`ed16e9b592187ddc9f8bed6659018dafd46d6e4ba042b31dc909bbe311797747`, que tem
-65 caracteres hexadecimais -- comprimento inválido para SHA-256). Não alterei
-esses documentos anteriores; registro aqui para decisão de quem os mantém.
+O alerta anterior comparava duas imagens diferentes. A conferência de bytes
+e configurações dos arquivos privados esclareceu:
+
+| Artefato | Bytes | SHA-256 | Seleção SPI |
+|---|---:|---|---|
+| Ensaio `SPI-DMA-NETWORK-GATE-20261203/build` | 1146016 | `07b605953a4a55005534209a4de8ecdc932d32ef212f6c723cd1f49f2f66b4cf` | Backend SPI de ensaio ligado diretamente, anterior à seleção por Kconfig |
+| Operacional `M0-SPI-DMA-INTEGRATION-20261203/build-private-v2` (`spidma2`) | 1149392 | `ed16e9b592187ddc9f8bed6659018dafd46d6e4ba042b31dc909bbe311797747` | `CONFIG_PIXELS_TRANSPORT_SPI_DMA=y` |
+
+Ambos os hashes têm **64 caracteres hexadecimais**, recomputados por SHA-256,
+e ambos os builds têm HAVE_TIME_DATE habilitado. A ausência da opção Kconfig
+no primeiro não demonstra ausência do driver no ensaio; esse aplicativo
+usava o adaptador SPI diretamente. O primeiro artefato não é a spidma2 e
+não deve ser usado como sua identificação ou recuperação operacional.
+
+Essa conferência é de arquivos no computador. Não identifica por si só a
+imagem atualmente instalada na M0. Antes da janela física, conferir MAC,
+backup atual, identificação e readback; preservar o backup independente da
+imagem de recuperação preparada.
 
 ## Evidência QEMU re-executada nesta árvore
 
