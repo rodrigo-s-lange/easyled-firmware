@@ -641,8 +641,10 @@ extern "C" void app_main()
                     // runtime overlay was seeded from -- reseed it against
                     // the new baseline now, before any later set_runtime
                     // materializes stale segments/colours onto it.
-                    // ConfigChanged advances revision() by 1 rather than
-                    // resetting to 0 (see pixels_runtime::SeedReason).
+                    // ConfigChanged leaves revision() completely untouched --
+                    // the backend is the sole issuer of runtime_revision and
+                    // permanently rejects any report exceeding what it last
+                    // issued (see pixels_runtime::SeedReason's own doc).
                     runtime_state.seed(activation_target.baseline(),
                                         pixels_runtime::SeedReason::ConfigChanged);
                     ++state_revision;

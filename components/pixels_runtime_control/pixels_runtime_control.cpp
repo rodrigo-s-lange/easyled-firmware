@@ -328,6 +328,19 @@ esp_pixels_fx::CRGB colorHexToCrgb(const char text[kColorTextBytes])
     return color;
 }
 
+void crgbToColorHex(const esp_pixels_fx::CRGB &color, char out[kColorTextBytes])
+{
+    static const char *digits = "0123456789ABCDEF";
+    out[0] = '#';
+    out[1] = digits[color.r >> 4];
+    out[2] = digits[color.r & 0x0F];
+    out[3] = digits[color.g >> 4];
+    out[4] = digits[color.g & 0x0F];
+    out[5] = digits[color.b >> 4];
+    out[6] = digits[color.b & 0x0F];
+    out[7] = '\0';
+}
+
 constexpr const char *kReasonPatchInvalid = "patch_invalid";
 constexpr const char *kReasonBaseRevisionMismatch = "base_revision_mismatch";
 constexpr const char *kReasonActivationFailed = "activation_failed";
@@ -489,7 +502,11 @@ esp_err_t parseSetRuntimeCommand(const char *json, size_t size, RuntimeCommand &
 
 void RuntimeState::seed(const esp_pixels_composer::AtScene &baseline, SeedReason reason)
 {
-    revision_ = reason == SeedReason::Boot ? 0 : revision_ + 1;
+    // ConfigChanged leaves revision_ completely untouched -- the backend is
+    // the sole issuer of runtime_revision and rejects (permanently, no
+    // resync path) any report exceeding what IT last issued; see
+    // SeedReason's own doc for the full contract trace.
+    if (reason == SeedReason::Boot) { revision_ = 0; }
     on_ = true;
     brightness_ = baseline.brightness;
     segment_count_ = baseline.count > kMaxSegments ? kMaxSegments : baseline.count;
@@ -508,9 +525,17 @@ void RuntimeState::seed(const esp_pixels_composer::AtScene &baseline, SeedReason
         dest.effect_id = source.effect_id;
         dest.speed = source.params.speed;
         dest.intensity = source.params.intensity;
-        // color_count stays 0 (SegmentRuntimeState's default): the baseline's
-        // own color_source/colors are preserved verbatim by materialize()'s
-        // `out = baseline` until a patch explicitly supplies colors.
+        // The backend's reported-state parser requires 1..3 real colours on
+        // every segment (never an empty colors:[] -- PARECER-CODEX.md F1);
+        // report the baseline's own 3 colour slots verbatim. color_override
+        // stays false: materialize() must not disturb the baseline's own
+        // colour SOURCE (palette vs explicit) until a patch explicitly
+        // supplies colors.
+        dest.color_count = kMaxColors;
+        for (uint8_t c = 0; c < kMaxColors; ++c) {
+            crgbToColorHex(source.params.color[c], dest.colors[c]);
+        }
+        dest.color_override = false;
     }
 }
 
@@ -540,6 +565,7 @@ esp_err_t RuntimeState::apply(const RuntimePatch &patch, uint32_t runtime_revisi
             for (uint8_t c = 0; c < segment_patch.color_count; ++c) {
                 std::memcpy(segment.colors[c], segment_patch.colors[c], kColorTextBytes);
             }
+            segment.color_override = true;
         }
         if (segment_patch.has_speed) { segment.speed = segment_patch.speed; }
         if (segment_patch.has_intensity) { segment.intensity = segment_patch.intensity; }
@@ -565,7 +591,7 @@ void RuntimeState::materialize(const esp_pixels_composer::AtScene &baseline,
         out.segments[i].effect_id = segment.effect_id;
         out.segments[i].params.speed = segment.speed;
         out.segments[i].params.intensity = segment.intensity;
-        if (segment.color_count > 0) {
+        if (segment.color_override) {
             for (uint8_t c = 0; c < segment.color_count; ++c) {
                 out.segments[i].params.color[c] = colorHexToCrgb(segment.colors[c]);
             }

@@ -198,8 +198,31 @@ struct SegmentRuntimeState {
     bool on = true;
     uint8_t brightness = 255;
     uint8_t effect_id = 0;
+    /// Effective colours to REPORT (1..kMaxColors once seeded at least once;
+    /// 0 only on the struct's own default-constructed, never-seeded value).
+    /// The backend's reported-state parser requires 1..3 real colour
+    /// strings on every segment (`runtimectl.ParseReported`/`colorsField`,
+    /// easyled-platform `20ec204`) -- an empty `colors: []` is a hard
+    /// rejection, not "no override". seed() always populates this from the
+    /// baseline's own `params.color[0..kMaxColors-1]` (every
+    /// `esp_pixels_fx::FxParams` carries all three slots regardless of
+    /// `color_source`); a patch that explicitly supplies `colors` replaces
+    /// both this count and the slots below verbatim (never merged
+    /// partially -- matching `runtimectl.Apply()`'s own `g.Colors =
+    /// append(...)` whole-replacement semantics). Distinct from
+    /// `color_override` below, which alone decides whether materialize()
+    /// disturbs the baseline's own colour SOURCE.
     uint8_t color_count = 0;
     char colors[kMaxColors][kColorTextBytes]{};
+    /// True only once a `set_runtime` patch has explicitly supplied
+    /// `colors` for this segment. Gates materialize()'s colour-source
+    /// switch -- kept separate from `color_count` (which is always >0 after
+    /// the first seed(), override or not) specifically so a brightness/
+    /// speed-only patch never flips a palette-driven segment to
+    /// `FX_COLOR_SOURCE_COLORS` (PARECER-CODEX.md F1). Reset to false by
+    /// every seed() call, including SeedReason::ConfigChanged -- a new
+    /// baseline's own colour source starts untouched again.
+    bool color_override = false;
     uint8_t speed = 128;
     uint8_t intensity = 128;
 };
@@ -207,12 +230,36 @@ struct SegmentRuntimeState {
 /// Distinguishes the two times seed() runs. `Boot` resets `revision()` to 0
 /// (ADR-0010: "after a reboot the volatile runtime is lost: the device
 /// reports revision 0"). `ConfigChanged` is for a later reseed within the
-/// SAME boot, when a new apply_config/activate_preset durably lands;
-/// revision instead advances by exactly 1 rather than resetting to 0 -- a
-/// mid-boot reset to 0 would let a stale pre-reconfiguration command (whose
-/// base_revision was captured as 0 earlier in this same boot) spuriously
-/// match again, since hardware_binding_id/base_boot_counter only change
-/// across reboots and cannot distinguish two config epochs within one.
+/// SAME boot, when a new apply_config/activate_preset durably lands --
+/// topology/values are reseeded from the new baseline, but `revision()` is
+/// left completely UNTOUCHED (neither reset to 0 nor incremented).
+///
+/// The backend is the sole issuer of `runtime_revision` (its own per-device
+/// `desired_revision` counter, easyled-platform `commands/runtime_service.go`
+/// `newRev := desiredRev + 1`) and rejects any device report whose revision
+/// exceeds what IT last issued (`ingestion/ingestor.go`:
+/// `st.Runtime.Revision > desiredRev -> "runtime_revision_ahead"`, which
+/// drops the ENTIRE `state` message, not just the runtime fragment). A
+/// device-invented local increment on ConfigChanged (an earlier revision of
+/// this comment/code) could exceed the backend's own counter and cause a
+/// PERMANENT rejection of every subsequent state report -- confirmed by
+/// tracing `handle State()`: there is no resync path once a report is
+/// rejected as `runtime_revision_ahead`. Leaving `revision()` untouched can
+/// never exceed what was already accepted, so it never trips that check.
+///
+/// Known residual gap, NOT solved by this scheme (and not something this
+/// firmware invents a fix for -- see
+/// `docs/RUNTIME-CONTROL-OPEN-QUESTIONS.md`): an already-in-flight
+/// `set_runtime` command computed against the PRE-reconfiguration topology,
+/// whose `base_revision` happens to equal the still-unchanged `revision()`,
+/// could still be accepted by `Executor::execute()`'s base_revision check
+/// after a ConfigChanged reseed, and materialize() onto the NEW topology if
+/// its patch does not reference a now-invalid `segment_index` (a global
+/// `on`/`brightness`-only patch has no segment index to invalidate). The
+/// backend's own `CreateSetRuntime` step 9 (`runtimectl.Diff` mismatch ->
+/// "stale intent" reset) only protects commands ISSUED after the backend
+/// observes the new topology, not one already in the outbox/broker when the
+/// reconfiguration happens boot-locally.
 enum class SeedReason {
     Boot,
     ConfigChanged,
@@ -221,10 +268,10 @@ enum class SeedReason {
 /// Volatile (never NVS-persisted) effective runtime state for the whole
 /// device: one global on/brightness plus one entry per durable segment.
 /// `revision()` starts at 0 on every boot/seed(SeedReason::Boot) and
-/// increments by exactly 1 per successfully applied patch or per later
-/// SeedReason::ConfigChanged reseed, matching ADR-0010 ("after a reboot the
-/// volatile runtime is lost: the device reports revision 0") while never
-/// recycling 0 again within the same boot.
+/// increments by exactly 1 per successfully applied patch (apply()'s own
+/// adoption of the backend's `runtime_revision` verbatim) -- see
+/// `SeedReason::ConfigChanged`'s own doc for why a later reseed within the
+/// same boot leaves it untouched instead of advancing or resetting it.
 class RuntimeState {
 public:
     /// Resets the effective state from the durable baseline scene's own
@@ -238,8 +285,8 @@ public:
     /// any in-flight volatile overlay).
     /// @param baseline The durably-confirmed scene (e.g.
     ///        TransactionalPixelActivationTarget's own active scene).
-    /// @param reason Boot (resets revision to 0) or ConfigChanged (advances
-    ///        revision by 1, never recycling 0 within the same boot).
+    /// @param reason Boot (resets revision to 0) or ConfigChanged (leaves
+    ///        revision completely untouched -- see SeedReason's own doc).
     void seed(const esp_pixels_composer::AtScene &baseline, SeedReason reason = SeedReason::Boot);
 
     /// Current revision; 0 means "never successfully patched since seed()".
@@ -279,10 +326,13 @@ public:
     /// geometry/identity verbatim, with brightness/effect_id/speed/intensity
     /// overridden per this object's current effective values. Colour source
     /// and colour slots are left exactly as the baseline carries them unless
-    /// a patch has set this segment's `color_count > 0`, in which case all
-    /// `color_count` accepted slots (1..3) are applied and the source
-    /// switches to `FX_COLOR_SOURCE_COLORS` -- a brightness/speed-only patch
-    /// never disturbs a palette-sourced segment. `on == false` (global or
+    /// `color_override` is true for this segment (a patch has explicitly
+    /// supplied `colors`), in which case all `color_count` accepted slots
+    /// (1..3) are applied and the source switches to
+    /// `FX_COLOR_SOURCE_COLORS` -- a brightness/speed-only patch never
+    /// disturbs a palette-sourced segment, even though `color_count` itself
+    /// is already >0 at that point (populated by seed() for reporting, see
+    /// `SegmentRuntimeState::color_count`'s own doc). `on == false` (global or
     /// per-segment) materializes as brightness 0 while the stored brightness
     /// field itself is untouched -- ADR-0010's "on=false keeps brightness...
     /// on=true restores them".
