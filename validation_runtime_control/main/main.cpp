@@ -631,14 +631,23 @@ extern "C" void app_main()
     }
 
     // =========================================================================
-    // Section 11 -- F1 (PARECER-CODEX.md review, 04/12/2026): a
-    // brightness-only patch over a palette-sourced segment must NOT
-    // disturb its colour source. Before the fix, seed() always forced
-    // color_count=1 and materialize() unconditionally switched to
-    // FX_COLOR_SOURCE_COLORS on every materialize call once seeded,
-    // flipping a palette-driven segment to COLORS on an unrelated
-    // brightness adjustment (review probe:
-    // brightness_keeps_color_source=FAIL actual=1 expected=0).
+    // Section 11 -- F1 (PARECER-CODEX.md review, 04/12/2026, then its
+    // 05/12/2026 follow-up): a brightness-only patch over a palette-sourced
+    // segment must NOT disturb its colour source, AND the boot/reseed
+    // report must still carry 1..3 real colours (never an empty
+    // `colors: []`) regardless. Two distinct bugs, now both fixed:
+    // (a) materialize() used to unconditionally switch every seeded segment
+    //     to FX_COLOR_SOURCE_COLORS once `color_count > 0` (review probe:
+    //     brightness_keeps_color_source=FAIL actual=1 expected=0);
+    // (b) separately, seed() used to leave `color_count=0`, so the report
+    //     carried `colors: []` at boot/reseed -- the real backend's state
+    //     parser (`runtimectl.ParseReported`/`colorsField`,
+    //     easyled-platform `20ec204`) requires 1..3 real colour strings on
+    //     EVERY segment and rejects an empty array outright
+    //     (`state_invalid`). Fixed by decoupling "colours to report"
+    //     (`color_count`/`colors[]`, always populated from the baseline by
+    //     seed()) from "has a patch overridden the colour SOURCE"
+    //     (`color_override`, the only thing materialize() now checks).
     // =========================================================================
     {
         static FakeSink palette_sink;
@@ -666,6 +675,27 @@ extern "C" void app_main()
         FixedTimestampSource clock;
         RuntimeState state;
         state.seed(palette_baseline);
+
+        // Boot/reseed report, BEFORE any patch: colours must already be
+        // 1..3 real strings, matching the backend's strict parser.
+        {
+            char boot_fragment[kRuntimeObjectWorstCaseBytes]{};
+            size_t boot_fragment_size = 0;
+            CHECK(serializeRuntimeObject(state, boot_fragment, sizeof(boot_fragment),
+                                         boot_fragment_size) == ESP_OK);
+            cJSON *boot_json = cJSON_ParseWithLengthOpts(boot_fragment, boot_fragment_size, nullptr,
+                                                         false);
+            const cJSON *boot_segments =
+                boot_json ? cJSON_GetObjectItemCaseSensitive(boot_json, "segments") : nullptr;
+            const cJSON *boot_segment0 = boot_segments ? cJSON_GetArrayItem(boot_segments, 0) : nullptr;
+            const cJSON *boot_colors =
+                boot_segment0 ? cJSON_GetObjectItemCaseSensitive(boot_segment0, "colors") : nullptr;
+            CHECK(cJSON_IsArray(boot_colors));
+            const int boot_color_count = cJSON_GetArraySize(boot_colors);
+            CHECK(boot_color_count >= 1 && boot_color_count <= 3);
+            cJSON_Delete(boot_json);
+        }
+
         ManualCompositorTarget target(palette_composer, palette_baseline);
         Executor executor(journal, sink_events, clock, "11111111-1111-4111-8111-111111111111",
                           "44444444-4444-4444-8444-444444444444", 4, state, target);
@@ -686,6 +716,25 @@ extern "C" void app_main()
         CHECK(materialized.segments[0].params.color_source == esp_pixels_fx::FX_COLOR_SOURCE_PALETTE);
         CHECK(materialized.segments[0].params.palette == esp_pixels_fx::FX_PAL_RAINBOW);
         CHECK(materialized.segments[0].brightness == 128);
+
+        // The report AFTER the brightness-only patch must still carry 1..3
+        // real colours (the fix's point (b)), even though the colour
+        // SOURCE stayed PALETTE (point (a), already checked above).
+        char after_fragment[kRuntimeObjectWorstCaseBytes]{};
+        size_t after_fragment_size = 0;
+        CHECK(serializeRuntimeObject(state, after_fragment, sizeof(after_fragment),
+                                     after_fragment_size) == ESP_OK);
+        cJSON *after_json = cJSON_ParseWithLengthOpts(after_fragment, after_fragment_size, nullptr,
+                                                      false);
+        const cJSON *after_segments =
+            after_json ? cJSON_GetObjectItemCaseSensitive(after_json, "segments") : nullptr;
+        const cJSON *after_segment0 = after_segments ? cJSON_GetArrayItem(after_segments, 0) : nullptr;
+        const cJSON *after_colors =
+            after_segment0 ? cJSON_GetObjectItemCaseSensitive(after_segment0, "colors") : nullptr;
+        CHECK(cJSON_IsArray(after_colors));
+        const int after_color_count = cJSON_GetArraySize(after_colors);
+        CHECK(after_color_count >= 1 && after_color_count <= 3);
+        cJSON_Delete(after_json);
     }
 
     // =========================================================================
@@ -776,16 +825,25 @@ extern "C" void app_main()
     }
 
     // =========================================================================
-    // Section 13 -- F2 (PARECER-CODEX.md review): config A -> runtime
-    // adjustment -> config/preset B durably lands -> partial adjustment.
-    // Reproduces main.cpp's own missing call site: without reseeding
-    // RuntimeState against the NEW baseline when a durable
-    // apply_config/activate_preset lands, a later set_runtime would
-    // materialize A's stale segment count/values onto B's topology. Also
-    // proves SeedReason::ConfigChanged advances revision() instead of
-    // recycling 0, so a stale pre-reconfiguration command (base_revision
-    // captured against A) is correctly refused rather than coincidentally
-    // matching after a reset.
+    // Section 13 -- F2 (PARECER-CODEX.md review, then its 05/12/2026
+    // follow-up): config A -> runtime adjustment -> config/preset B durably
+    // lands -> partial adjustment. Reproduces main.cpp's own missing call
+    // site: without reseeding RuntimeState against the NEW baseline when a
+    // durable apply_config/activate_preset lands, a later set_runtime would
+    // materialize A's stale segment count/values onto B's topology.
+    //
+    // Also proves the CORRECTED revision policy: SeedReason::ConfigChanged
+    // leaves revision() completely UNTOUCHED (an earlier revision of this
+    // fix advanced it by 1 instead -- a locally-invented revision the
+    // backend never issued, which the real backend's
+    // ingestion/ingestor.go:handleState rejects outright with
+    // "runtime_revision_ahead", PERMANENTLY, since there is no resync path
+    // once that check fires; traced against the real backend source,
+    // easyled-platform-runtime-control-20261129). This models the
+    // backend's own invariant directly: a `desiredRev` the backend would
+    // hold on file (here, the revision of the last command it actually
+    // issued and the device actually applied) must never be exceeded by
+    // what the device reports, across the reconfiguration.
     // =========================================================================
     {
         static FakeSink reconfig_sink;
@@ -871,46 +929,49 @@ extern "C" void app_main()
         reconfig_baseline.segments[1] = b_specs[1];
 
         state.seed(reconfig_baseline, SeedReason::ConfigChanged);
-        CHECK(state.revision() == 2); // advanced by 1, never recycled to 0
+        // Unchanged by the reseed -- models the real backend's own
+        // invariant (ingestion/ingestor.go:handleState,
+        // easyled-platform-runtime-control-20261129): `desiredRev` is the
+        // revision of the last command the backend actually issued and this
+        // device actually applied (1, from adjust_a above); the device must
+        // never report a revision exceeding it, or the backend rejects the
+        // ENTIRE state message with "runtime_revision_ahead", permanently
+        // (no resync path exists once that check fires). An earlier
+        // revision of this fix advanced revision() by 1 here instead -- a
+        // locally-invented revision the backend never issued, which this
+        // exact check would have rejected.
+        constexpr uint32_t kDesiredRevOnBackend = 1;
+        CHECK(state.revision() == 1);
+        CHECK(state.revision() <= kDesiredRevOnBackend);
 
-        // A stale command whose base_revision (1) was captured against A,
-        // BEFORE the reseed, is now correctly refused -- base_revision_
-        // mismatch, not a coincidental match.
-        static const char stale_command[] =
-            "{\"command_id\":\"c3333333-3333-4333-8333-333333333333\",\"type\":\"set_runtime\","
-            "\"requested_at\":\"2026-12-04T13:00:05Z\",\"requested_by\":{\"actor_type\":"
-            "\"tenant-operator\",\"actor_id\":\"55555555-5555-4555-8555-555555555555\"},"
-            "\"idempotency_key\":\"c4444444-4444-4444-8444-444444444444\",\"payload\":{"
-            "\"runtime_revision\":2,\"base_revision\":1,\"base_boot_counter\":4,"
-            "\"hardware_binding_id\":\"44444444-4444-4444-8444-444444444444\","
-            "\"patch\":{\"on\":false}}}";
-        CHECK(executor.execute(stale_command, sizeof(stale_command) - 1) == ESP_OK);
-        CHECK(state.revision() == 2); // rejected, unchanged
+        // Known residual gap (documented, not solved here -- see
+        // docs/RUNTIME-CONTROL-OPEN-QUESTIONS.md): because revision() is
+        // left untouched, an already-in-flight command computed against A
+        // whose base_revision (1) coincidentally still equals the
+        // post-reconfig revision() could still pass Executor::execute()'s
+        // base_revision check. A `{"on":false}` global patch has no
+        // segment_index for apply()'s own existence check to catch either.
+        // This is a genuine backend-contract gap (the backend's own
+        // "stale intent" recovery in CreateSetRuntime only protects
+        // commands ISSUED after it observes the new topology, not one
+        // already outbound when a device-local reconfiguration happens),
+        // not something invented or papered over locally.
 
-        cJSON *stale_event = cJSON_Parse(sink_events.last());
-        const cJSON *stale_type = cJSON_GetObjectItemCaseSensitive(stale_event, "event_type");
-        const cJSON *stale_payload = cJSON_GetObjectItemCaseSensitive(stale_event, "payload");
-        const cJSON *stale_reason =
-            stale_payload ? cJSON_GetObjectItemCaseSensitive(stale_payload, "reason_code") : nullptr;
-        CHECK(cJSON_IsString(stale_type) && std::strcmp(stale_type->valuestring, "command_failed") == 0);
-        CHECK(cJSON_IsString(stale_reason) &&
-             std::strcmp(stale_reason->valuestring, "base_revision_mismatch") == 0);
-        cJSON_Delete(stale_event);
-
-        // Partial adjustment against B with the CORRECT new base succeeds
-        // and materializes onto B's topology -- segment index 1 exists
-        // only in B, proving the reseed updated segment_count_/identity,
-        // not just the global brightness/on fields.
+        // Partial adjustment against B with the CORRECT (unchanged) base
+        // succeeds and materializes onto B's topology -- segment index 1
+        // exists only in B, proving the reseed updated
+        // segment_count_/identity, not just the global brightness/on
+        // fields.
         static const char adjust_b[] =
             "{\"command_id\":\"c5555555-5555-4555-8555-555555555555\",\"type\":\"set_runtime\","
             "\"requested_at\":\"2026-12-04T13:00:10Z\",\"requested_by\":{\"actor_type\":"
             "\"tenant-operator\",\"actor_id\":\"55555555-5555-4555-8555-555555555555\"},"
             "\"idempotency_key\":\"c6666666-6666-4666-8666-666666666666\",\"payload\":{"
-            "\"runtime_revision\":3,\"base_revision\":2,\"base_boot_counter\":4,"
+            "\"runtime_revision\":2,\"base_revision\":1,\"base_boot_counter\":4,"
             "\"hardware_binding_id\":\"44444444-4444-4444-8444-444444444444\","
             "\"patch\":{\"segments\":[{\"segment_index\":1,\"brightness\":42}]}}}";
         CHECK(executor.execute(adjust_b, sizeof(adjust_b) - 1) == ESP_OK);
-        CHECK(state.revision() == 3);
+        CHECK(state.revision() == 2);
 
         cJSON *applied_event = cJSON_Parse(sink_events.last());
         const cJSON *applied_type = cJSON_GetObjectItemCaseSensitive(applied_event, "event_type");
