@@ -439,7 +439,12 @@ extern "C" void app_main()
     const char *event_topic = mqtt_provisioned ? provisioned_topics.event : config.event_topic;
     const char *state_topic = mqtt_provisioned ? provisioned_topics.state : config.state_topic;
     static pixels_control::MqttEventSink event_sink(session, event_topic);
-    static pixels_control::MqttTelemetrySink telemetry_sink(session, state_topic, event_topic);
+    // ADR-0010 v2: this build's own StateReport embeds a full-size runtime
+    // fragment, so its telemetry buffer must fit pixels_control::
+    // kTelemetryBufferBytes, not the smaller default (see that constant's
+    // own doc comment).
+    static pixels_control::MqttTelemetrySink<pixels_control::kTelemetryBufferBytes> telemetry_sink(
+        session, state_topic, event_topic);
     static pixels_control::UtcTimestampSource timestamp_source;
     static pixels_executor::Executor executor(journal, staging, payload_source, event_sink,
                                                timestamp_source, active_probe, config.device_id);
@@ -631,6 +636,15 @@ extern "C" void app_main()
                         ESP_LOGE(kTag, "last-applied state persistence failed: %s",
                                  esp_err_to_name(noted));
                     }
+                    // A durably-confirmed apply_config/activate_preset just
+                    // replaced the baseline topology/identity the volatile
+                    // runtime overlay was seeded from -- reseed it against
+                    // the new baseline now, before any later set_runtime
+                    // materializes stale segments/colours onto it.
+                    // ConfigChanged advances revision() by 1 rather than
+                    // resetting to 0 (see pixels_runtime::SeedReason).
+                    runtime_state.seed(activation_target.baseline(),
+                                        pixels_runtime::SeedReason::ConfigChanged);
                     ++state_revision;
                     next_state_attempt_us = 0;
                 } else if (set_runtime_command && runtime_state.revision() != runtime_revision_before) {
@@ -702,8 +716,13 @@ extern "C" void app_main()
                     }
                     // ADR-0010 v2: the complete, effective `runtime` object
                     // -- never derived from desired/ACK values, always the
-                    // volatile RuntimeState's own current content.
-                    char runtime_fragment[384]{};
+                    // volatile RuntimeState's own current content. `static`
+                    // (not a stack local): sized to the worst case across
+                    // esp_pixels_composer::MAX_SEGMENTS segments
+                    // (kRuntimeObjectWorstCaseBytes, ~5KB) would overrun this
+                    // app's main-task stack on a PSRAM-less WROOM if it were
+                    // a per-iteration stack frame.
+                    static char runtime_fragment[pixels_runtime::kRuntimeObjectWorstCaseBytes]{};
                     size_t runtime_fragment_size = 0;
                     const esp_err_t runtime_fragment_err = pixels_runtime::serializeRuntimeObject(
                         runtime_state, runtime_fragment, sizeof(runtime_fragment),
@@ -711,7 +730,13 @@ extern "C" void app_main()
                     if (runtime_fragment_err == ESP_OK) {
                         report.runtime_json_fragment = runtime_fragment;
                     } else {
-                        ESP_LOGW(kTag, "runtime state fragment skipped: %s",
+                        // Never silently advertise runtime_control while
+                        // dropping the runtime object: this would only ever
+                        // fire if a future change outgrows the worst-case
+                        // budget above, so surface it loudly rather than
+                        // publishing a state the capability manifest's own
+                        // promise contradicts.
+                        ESP_LOGE(kTag, "runtime state fragment dropped despite worst-case budget: %s",
                                 esp_err_to_name(runtime_fragment_err));
                     }
                     int msg_id = -1;
