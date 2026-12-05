@@ -35,4 +35,5 @@ list(APPEND EXTRA_COMPONENT_DIRS
     "${ESP_PIXELS_DIR}"
     "${ESP_PIXELS_FX_DIR}"
     "${ESP_PIXELS_COMPOSER_DIR}"
-    "${ESP_PIXELS_COMPOSER_DIR}/adapter_esp_pixels")
+    "${ESP_PIXELS_COMPOSER_DIR}/adapter_esp_pixels"
+    "${ESP_PIXELS_COMPOSER_DIR}/adapter_esp_pixels_spi_dma")

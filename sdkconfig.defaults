@@ -7,6 +7,15 @@ CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_network.csv"
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL=y
+# Certificate expiry checking (valid_from/valid_to) is OFF by default in
+# ESP-IDF 6.0.2's mbedtls (components/mbedtls/Kconfig:105) even with
+# MBEDTLS_HAVE_TIME=y -- without this, x509_crt.c never compares a
+# certificate's validity window against the current time at all, so an
+# expired or not-yet-valid cert still passes verification. This app
+# already bootstraps trusted time via SNTP before any TLS use
+# (PIXELS_NET "resources phase=trusted_time"), which is exactly the
+# precondition this option's own Kconfig help text requires.
+CONFIG_MBEDTLS_HAVE_TIME_DATE=y
 CONFIG_MQTT_TRANSPORT_WEBSOCKET=y
 CONFIG_MQTT_TRANSPORT_WEBSOCKET_SECURE=y
 CONFIG_MQTT_MSG_ID_INCREMENTAL=y

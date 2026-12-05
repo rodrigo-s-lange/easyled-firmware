@@ -11,6 +11,10 @@
 #include "pixels_payload_adapter.hpp"
 #include "esp_pixels.hpp"
 #include "esp_pixels_composer_adapter_esp_pixels.hpp"
+#if CONFIG_PIXELS_TRANSPORT_SPI_DMA
+#include "esp_pixels_composer_adapter_esp_pixels_spi_dma.hpp"
+#include "esp_pixels_spi_dma.hpp"
+#endif
 
 namespace pixels_control {
 
@@ -357,6 +361,51 @@ private:
     esp_pixels_composer_adapter_esp_pixels::EspPixelsSink sink_{};
     esp_pixels_composer::Composer composer_{};
 };
+
+#if CONFIG_PIXELS_TRANSPORT_SPI_DMA
+/// SPI+DMA implementation of the rebuildable pixel runtime -- one output
+/// only (esp_pixels::SpiDmaPixels drives a single SPI peripheral per
+/// instance; see esp_pixels_spi_dma.hpp's own top comment for what has and
+/// has not been validated). Selected at build time by
+/// CONFIG_PIXELS_TRANSPORT_SPI_DMA for board profiles whose real capability
+/// is exactly one output; EspPixelRuntimeBackend (RMT, up to
+/// pixels_payload::kMaxOutputs) remains the default and only option for
+/// every other profile.
+class SpiPixelRuntimeBackend final : public PixelRuntimeBackend {
+public:
+    /// Stops the runtime and releases the owned transport.
+    ~SpiPixelRuntimeBackend() override;
+
+    /// Rebuilds the one esp_pixels::SpiDmaPixels output and a managed Composer.
+    /// @param outputs Resolved physical outputs; must be exactly one.
+    /// @param output_count Number of outputs.
+    /// @param ledmap Canvas summary.
+    /// @param entries Ledmap entries when configured.
+    /// @return ESP_OK when the renderer is running.
+    ///         ESP_ERR_NOT_SUPPORTED if output_count != 1 -- this backend's
+    ///         own delivered ceiling, not a claim about the interface.
+    esp_err_t rebuild(const PhysicalOutput *outputs, uint8_t output_count,
+                      const pixels_payload::LedmapCandidate &ledmap,
+                      const int32_t *entries) override;
+
+    /// Publishes and confirms a scene. Identical adoption/rollback contract
+    /// to EspPixelRuntimeBackend::apply() -- see its own doc.
+    esp_err_t apply(const esp_pixels_composer::AtScene &scene) override;
+
+    /// Stops Composer, drains the sink and releases the output.
+    /// @return ESP_OK after release, or the first release error.
+    esp_err_t shutdown() override;
+
+    /// Exposes current transport capabilities for telemetry.
+    /// @return Stable sink owned by this backend.
+    const esp_pixels_composer_adapter_esp_pixels_spi_dma::SpiDmaSink &sink() const { return sink_; }
+
+private:
+    esp_pixels::SpiDmaPixels pixels_{};
+    esp_pixels_composer_adapter_esp_pixels_spi_dma::SpiDmaSink sink_{};
+    esp_pixels_composer::Composer composer_{};
+};
+#endif // CONFIG_PIXELS_TRANSPORT_SPI_DMA
 
 /// Transactional activation target that resolves logical slots through a
 /// board profile and rebuilds transport/canvas for each apply_config. If a

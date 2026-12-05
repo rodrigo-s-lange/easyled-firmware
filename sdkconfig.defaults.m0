@@ -1,0 +1,7 @@
+# M0 board profile: one physical WS2812 output on GPIO16 (372 pixels, 31x12
+# column-serpentine matrix). Selects the SPI+DMA pixel transport instead of
+# RMT -- see main/Kconfig.projbuild. Merge with the base sdkconfig.defaults
+# at build time (SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.m0"),
+# never apply this alone: every other setting this board needs still comes
+# from the base file.
+CONFIG_PIXELS_TRANSPORT_SPI_DMA=y

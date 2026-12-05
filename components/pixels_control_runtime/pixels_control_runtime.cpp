@@ -401,6 +401,59 @@ esp_err_t EspPixelRuntimeBackend::shutdown()
     return sink_.end();
 }
 
+#if CONFIG_PIXELS_TRANSPORT_SPI_DMA
+SpiPixelRuntimeBackend::~SpiPixelRuntimeBackend() { (void)shutdown(); }
+
+esp_err_t SpiPixelRuntimeBackend::rebuild(
+    const PhysicalOutput *outputs, uint8_t output_count,
+    const pixels_payload::LedmapCandidate &ledmap, const int32_t *entries)
+{
+    if (outputs == nullptr || output_count == 0 ||
+        (ledmap.configured && (entries == nullptr || ledmap.entry_count == 0))) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (output_count != 1) {
+        // This backend's own delivered ceiling (one SPI peripheral per
+        // instance) -- not a claim about PixelRuntimeBackend/BoardProfile,
+        // which still support up to pixels_payload::kMaxOutputs for a
+        // profile using EspPixelRuntimeBackend instead.
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    esp_err_t err = shutdown();
+    if (err != ESP_OK) { return err; }
+    err = sink_.init(pixels_, outputs[0].gpio, outputs[0].pixel_count, outputs[0].order, SPI2_HOST);
+    if (err == ESP_OK) { err = composer_.build(sink_); }
+    if (err == ESP_OK && ledmap.configured) {
+        err = composer_.setLedmap(ledmap.width, ledmap.height, entries, ledmap.entry_count);
+    }
+    if (err == ESP_OK) { err = composer_.start(); }
+    if (err != ESP_OK) { (void)shutdown(); }
+    return err;
+}
+
+esp_err_t SpiPixelRuntimeBackend::apply(const esp_pixels_composer::AtScene &scene)
+{
+    if (!composer_.running()) { return ESP_ERR_INVALID_STATE; }
+    esp_err_t err = composer_.applyConfig(scene.segments, scene.count);
+    if (err != ESP_OK) { return err; }
+    if (pollReclaimUntil(composer_, kAdoptTimeoutMs)) {
+        composer_.brightness(scene.brightness);
+        return scene.paused ? composer_.pause() : composer_.resume();
+    }
+    if (composer_.cancelPending() == ESP_OK) { return ESP_ERR_TIMEOUT; }
+    if (!pollReclaimUntil(composer_, kGraceTimeoutMs)) { return ESP_ERR_NOT_FINISHED; }
+    composer_.brightness(scene.brightness);
+    return scene.paused ? composer_.pause() : composer_.resume();
+}
+
+esp_err_t SpiPixelRuntimeBackend::shutdown()
+{
+    const esp_err_t composer_err = composer_.end();
+    if (composer_err != ESP_OK) { return composer_err; }
+    return sink_.end();
+}
+#endif // CONFIG_PIXELS_TRANSPORT_SPI_DMA
+
 TransactionalPixelActivationTarget::TransactionalPixelActivationTarget(
     PixelRuntimeBackend &backend, const BoardProfile &profile)
     : backend_(backend)
