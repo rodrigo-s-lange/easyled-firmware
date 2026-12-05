@@ -216,6 +216,30 @@ intended for a single application control task.
   identity without reparsing storage in the application loop. Preset activation
   preserves the active config version.
 
+## Operational runtime control: set_runtime v2
+
+The slice in [PR #11](https://github.com/rodrigo-s-lange/easyled-firmware/pull/11)
+adds small, volatile MQTT `set_runtime` patches for power, brightness and
+per-segment effect, colours, speed and intensity. The receiver checks binding,
+boot and base revision, validates the patch and promotes its candidate only
+after compositor adoption. It reports the effective `runtime` in retained
+state and declares `runtime_control.version=2`; `apply_config` retains its
+existing durable semantics. Palette IDs are declared, but `palette_id` patches
+remain rejected in this slice.
+
+As of 2026-12-05, the integrated code at `7e7123e` contains operational base
+`7ada4de`, with the reviewed SPI/DMA pins and TLS defaults. Integrated QEMU
+logs report 228 runtime checks and 468 legacy checks, both with zero failures.
+The PR remains draft; this code has not replaced the M0's `spidma2` image and
+has no physical `set_runtime` acceptance yet. Firmware merging/deployment is
+separate from this software result.
+
+The same-boot reconfiguration race is tracked in
+[RUNTIME-CONTROL-OPEN-QUESTIONS.md](docs/RUNTIME-CONTROL-OPEN-QUESTIONS.md).
+The review, evidence boundaries and next coordinated proof are recorded in
+[RUNTIME-CONTROL-REVIEW-20261205.md](docs/RUNTIME-CONTROL-REVIEW-20261205.md).
+The [M0 runbook](docs/M0-LAB-CLOSURE-RUNBOOK.md) remains the operational record.
+
 ## Integrated control runtime
 
 `components/pixels_control_runtime` supplies the concrete application adapters

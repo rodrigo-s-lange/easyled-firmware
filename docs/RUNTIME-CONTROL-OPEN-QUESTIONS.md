@@ -51,9 +51,14 @@ help either: a durable reconfiguration does not change the boot.
 **Is there an existing field or mechanism (e.g. a config/topology
 generation counter the device should echo back, or a server-side rule we
 missed) meant to close this specific gap?** If not, is it acceptable as a
-known, narrow limitation (bounded by the backend's own "one `set_runtime`
-operation in flight per device" rule and the command TTL, default 30 s), or
+known, narrow limitation under the backend's own "one `set_runtime`
+operation in flight per device" rule, or
 should a new field be proposed through the normal ADR-0010 change process?
+
+The backend TTL (default 30 s) bounds its own dispatch/retry lifecycle. It
+does not recall a PUBLISH already handed to the transport or impose a
+receiver deadline; it must not be cited as proof that this race expires
+on the device.
 
 This firmware round did not invent a field or alter the backend to close
 this gap -- see `components/pixels_runtime_control/include/
